@@ -19,7 +19,7 @@ import {
   IconButton,
   Divider,
 } from 'react-native-paper';
-import { Picker } from '@react-native-picker/picker';
+import SelectPesquisavel from '../components/SelectPesquisavel';
 import api from '../services/api';
 import { formatarValor } from '../utils/format';
 import ListaPorCategoria from '../components/ListaPorCategoria';
@@ -72,7 +72,6 @@ export default function ProductListScreen({ navigation }) {
   const [hiddenUnitsEdit, setHiddenUnitsEdit] = useState([]);
   const [unitPricesEdit, setUnitPricesEdit] = useState({});
   const [unitPricesModalVisible, setUnitPricesModalVisible] = useState(false);
-  const [unitAddFiltro, setUnitAddFiltro] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Edição do produto (no modal de detalhes)
@@ -139,6 +138,13 @@ export default function ProductListScreen({ navigation }) {
     const nomes = ['UNIDADE', ...(unidades || []).map((u) => u.unitName)];
     return [...new Set(nomes.filter(Boolean))];
   };
+
+  // Opções no formato do SelectPesquisavel
+  const opcoesTexto = (lista) => lista.map((u) => ({ value: u, label: u }));
+  const opcoesCategorias = () => [
+    { value: '', label: 'Sem categoria' },
+    ...categoriasFlat().map((c) => ({ value: c.id, label: c.name })),
+  ];
 
   const adicionarProduto = async () => {
     if (!nomeProduto || !preco || !precoCusto) {
@@ -598,51 +604,28 @@ export default function ProductListScreen({ navigation }) {
             />
 
             <Text style={styles.configLabel}>Unidade de Medida:</Text>
-            <View style={styles.categoryPickerWrap}>
-              <Picker
-                selectedValue={unitProduto}
-                onValueChange={(value) => setUnitProduto(value)}
-                dropdownIconColor="#333"
-                mode="dropdown"
-                style={styles.categoryPicker}
-              >
-                {unidadesOpcoes().map((u) => (
-                  <Picker.Item key={u} label={u} value={u} style={styles.pickerItem} />
-                ))}
-              </Picker>
-            </View>
+            <SelectPesquisavel
+              titulo="Unidade de Medida"
+              value={unitProduto}
+              options={opcoesTexto(unidadesOpcoes())}
+              onChange={setUnitProduto}
+            />
 
             <Text style={styles.configLabel}>Unidade base (conversão):</Text>
-            <View style={styles.categoryPickerWrap}>
-              <Picker
-                selectedValue={baseUnitProduto ?? ''}
-                onValueChange={(value) => setBaseUnitProduto(value === '' ? null : value)}
-                dropdownIconColor="#333"
-                mode="dropdown"
-                style={styles.categoryPicker}
-              >
-                <Picker.Item label="Automática" value="" style={styles.pickerItem} />
-                {unidadesOpcoes().map((u) => (
-                  <Picker.Item key={u} label={u} value={u} style={styles.pickerItem} />
-                ))}
-              </Picker>
-            </View>
+            <SelectPesquisavel
+              titulo="Unidade base"
+              value={baseUnitProduto ?? ''}
+              options={[{ value: '', label: 'Automática' }, ...opcoesTexto(unidadesOpcoes())]}
+              onChange={(value) => setBaseUnitProduto(value === '' ? null : value)}
+            />
 
             <Text style={styles.configLabel}>Categoria:</Text>
-            <View style={styles.categoryPickerWrap}>
-              <Picker
-                selectedValue={selectedCategoryId ?? ''}
-                onValueChange={(value) => setSelectedCategoryId(value === '' ? null : value)}
-                dropdownIconColor="#333"
-                mode="dropdown"
-                style={styles.categoryPicker}
-              >
-                <Picker.Item label="Sem categoria" value="" style={styles.pickerItem} />
-                {categoriasFlat().map((c) => (
-                  <Picker.Item key={c.id} label={c.name} value={c.id} style={styles.pickerItem} />
-                ))}
-              </Picker>
-            </View>
+            <SelectPesquisavel
+              titulo="Categoria"
+              value={selectedCategoryId ?? ''}
+              options={opcoesCategorias()}
+              onChange={(value) => setSelectedCategoryId(value === '' ? null : value)}
+            />
 
             <Text style={styles.configLabel}>Valores por unidade:</Text>
             <Button
@@ -724,39 +707,23 @@ export default function ProductListScreen({ navigation }) {
                 />
 
                 <Text style={styles.configLabel}>Categoria:</Text>
-                <View style={styles.categoryPickerWrap}>
-                  <Picker
-                    selectedValue={editCategoryId ?? ''}
-                    onValueChange={(value) => setEditCategoryId(value === '' ? null : value)}
-                    dropdownIconColor="#333"
-                    mode="dropdown"
-                    style={styles.categoryPicker}
-                  >
-                    <Picker.Item label="Sem categoria" value="" style={styles.pickerItem} />
-                    {categoriasFlat().map((c) => (
-                      <Picker.Item key={c.id} label={c.name} value={c.id} style={styles.pickerItem} />
-                    ))}
-                  </Picker>
-                </View>
+                <SelectPesquisavel
+                  titulo="Categoria"
+                  value={editCategoryId ?? ''}
+                  options={opcoesCategorias()}
+                  onChange={(value) => setEditCategoryId(value === '' ? null : value)}
+                />
 
               <View style={styles.configSection}>
                 <Text style={styles.configTitulo}>Configurações do PDV</Text>
 
                 <Text style={styles.configLabel}>Unidade base (conversão):</Text>
-                <View style={styles.categoryPickerWrap}>
-                  <Picker
-                    selectedValue={baseUnitEdit ?? ''}
-                    onValueChange={(value) => setBaseUnitEdit(value === '' ? null : value)}
-                    dropdownIconColor="#333"
-                    mode="dropdown"
-                    style={styles.categoryPicker}
-                  >
-                    <Picker.Item label="Automático" value="" style={styles.pickerItem} />
-                    {unidadesDoProduto(produtoSelecionado).map((u) => (
-                      <Picker.Item key={u} label={u} value={u} style={styles.pickerItem} />
-                    ))}
-                  </Picker>
-                </View>
+                <SelectPesquisavel
+                  titulo="Unidade base"
+                  value={baseUnitEdit ?? ''}
+                  options={[{ value: '', label: 'Automático' }, ...opcoesTexto(unidadesDoProduto(produtoSelecionado))]}
+                  onChange={(value) => setBaseUnitEdit(value === '' ? null : value)}
+                />
 
                 <Text style={styles.configLabel}>Unidades visíveis no PDV:</Text>
                 <View style={styles.configChips}>
@@ -1040,7 +1007,7 @@ export default function ProductListScreen({ navigation }) {
         {/* Modal: valores de venda/custo por unidade */}
         <Modal
           visible={unitPricesModalVisible}
-          onDismiss={() => { setUnitPricesModalVisible(false); setUnitAddFiltro(''); }}
+          onDismiss={() => setUnitPricesModalVisible(false)}
           contentContainerStyle={styles.modal}
         >
           <Text style={styles.modalTitle}>Valores por unidade</Text>
@@ -1092,35 +1059,21 @@ export default function ProductListScreen({ navigation }) {
             {unidadesAdicionaveis().length > 0 && (
               <View style={{ marginTop: 12 }}>
                 <Text style={styles.configVazio}>Adicionar unidade comercializável:</Text>
-                <TextInput
-                  label="Buscar unidade"
-                  value={unitAddFiltro}
-                  onChangeText={setUnitAddFiltro}
-                  mode="outlined"
-                  dense
-                  style={[styles.input, { marginTop: 6 }]}
+                <SelectPesquisavel
+                  titulo="Adicionar unidade"
+                  placeholder="Selecionar unidade..."
+                  value=""
+                  options={opcoesTexto(unidadesAdicionaveis())}
+                  onChange={adicionarUnidadeComercializavel}
+                  style={{ marginTop: 6 }}
                 />
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                  {unidadesAdicionaveis()
-                    .filter((u) => u.toLowerCase().includes(unitAddFiltro.toLowerCase()))
-                    .map((u) => (
-                    <Chip
-                      key={u}
-                      icon="plus"
-                      compact
-                      onPress={() => { adicionarUnidadeComercializavel(u); setUnitAddFiltro(''); }}
-                    >
-                      {u}
-                    </Chip>
-                  ))}
-                </View>
               </View>
             )}
           </ScrollView>
           <Button
             mode="contained"
             icon="check"
-            onPress={() => { setUnitPricesModalVisible(false); setUnitAddFiltro(''); }}
+            onPress={() => setUnitPricesModalVisible(false)}
             style={styles.salvarConfigButton}
           >
             Concluir
@@ -1308,21 +1261,6 @@ const styles = StyleSheet.create({
   configChip: {
     marginRight: 6,
     marginBottom: 6,
-  },
-  categoryPickerWrap: {
-    backgroundColor: '#fff',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#ccc',
-    marginBottom: 12,
-    overflow: 'hidden',
-  },
-  categoryPicker: {
-    color: '#111',
-  },
-  pickerItem: {
-    backgroundColor: '#fff',
-    color: '#111',
   },
   configVazio: {
     fontSize: 12,
