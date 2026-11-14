@@ -1,8 +1,9 @@
 import React from 'react';
-import { StatusBar } from 'react-native';
+import { StatusBar, View } from 'react-native';
 import { Provider as PaperProvider, MD3DarkTheme } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider } from './src/context/AuthContext';
+import { OfflineProvider } from './src/offline/OfflineProvider';
 import Routes from './src/navigation/Routes';
 
 // Tema escuro customizado
@@ -24,7 +25,13 @@ export default function App() {
       <PaperProvider theme={darkTheme}>
         <AuthProvider>
           <StatusBar barStyle="light-content" backgroundColor="#000000" />
-          <Routes />
+          <View style={{ flex: 1 }}>
+            <OfflineProvider>
+              <View style={{ flex: 1 }}>
+                <Routes />
+              </View>
+            </OfflineProvider>
+          </View>
         </AuthProvider>
       </PaperProvider>
     </SafeAreaProvider>

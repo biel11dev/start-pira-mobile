@@ -1472,9 +1472,10 @@ export default function PDVScreen({ navigation }) {
 
   // Fecha uma comanda (pagamento de comanda pendente)
   const fecharComanda = async (label) => {
-    await api.put(`/api/pdv-comandas/${comandaEmPagamento.id}/fechar`, {
+    const res = await api.put(`/api/pdv-comandas/${comandaEmPagamento.id}/fechar`, {
       paymentMethod: label,
     });
+    return res.data;
   };
 
   // Carrega os itens de uma comanda no carrinho e abre o checkout
@@ -1546,8 +1547,10 @@ export default function PDVScreen({ navigation }) {
     // Fluxo direto (dinheiro / vale / fiado / outros)
     setLoading(true);
     try {
+      let salvoOffline = false;
       if (comandaEmPagamento) {
-        await fecharComanda(label);
+        const resp = await fecharComanda(label);
+        salvoOffline = !!resp?.offline;
       } else {
         const recebido = parseFloat(valorRecebido) || totalCobrar;
         const body = montarBodyVenda({
@@ -1557,11 +1560,17 @@ export default function PDVScreen({ navigation }) {
           valePassword: tipo === 'vale' ? senhaVale : null,
           pendenteClientId: tipo === 'fiado' ? clienteFiadoId : null,
         });
-        await enviarVenda(body);
+        const resp = await enviarVenda(body);
+        salvoOffline = !!resp?.offline;
         // Lançamentos do Gastos Bar (vale/desconto) são criados no backend em /api/sales.
       }
 
-      Alert.alert('Sucesso', comandaEmPagamento ? 'Comanda paga!' : 'Venda finalizada!');
+      Alert.alert(
+        salvoOffline ? 'Salvo offline' : 'Sucesso',
+        salvoOffline
+          ? 'Sem conexão: o registro foi guardado neste aparelho e será enviado automaticamente quando houver internet.'
+          : comandaEmPagamento ? 'Comanda paga!' : 'Venda finalizada!'
+      );
       finalizarLimpeza();
     } catch (error) {
       const msg = error.response?.data?.error || 'Erro ao finalizar pagamento';

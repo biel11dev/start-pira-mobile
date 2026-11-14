@@ -4,6 +4,7 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  Pressable,
 } from 'react-native';
 import {
   Appbar,
@@ -19,14 +20,35 @@ import {
   Menu,
   Divider,
   IconButton,
+  Icon,
   ActivityIndicator,
   SegmentedButtons,
 } from 'react-native-paper';
-import { Picker } from '@react-native-picker/picker';
 import api from '../services/api';
-import { formatarValor } from '../utils/format';
+import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 import ListaPorCategoria from '../components/ListaPorCategoria';
+import SelectPesquisavel from '../components/SelectPesquisavel';
+
+// Campo com rótulo fixo acima (evita rótulos longos cortados/sobrepostos nos formulários de componente).
+function CampoComRotulo({ label, style, ...props }) {
+  return (
+    <View style={[styles.campoRotuloWrap, style]}>
+      <Text style={styles.campoRotulo}>{label}</Text>
+      <TextInput mode="outlined" dense theme={{ colors: { background: '#2a2a2a' } }} {...props} />
+    </View>
+  );
+}
+
+// Quantidade em estoque sem casas decimais inúteis (ex.: 12 ou 0,5).
+function formatarQtd(valor) {
+  const n = Number(valor);
+  if (!Number.isFinite(n)) return '0';
+  return String(Math.round(n * 100) / 100).replace('.', ',');
+}
+
+const mesmaUnidade = (a, b) =>
+  String(a ?? '').trim().toUpperCase() === String(b ?? '').trim().toUpperCase();
 
 export default function EstoqueScreen({ navigation }) {
   const { user } = useAuth();
@@ -100,6 +122,9 @@ export default function EstoqueScreen({ navigation }) {
   const [novaOpcaoExclusiva, setNovaOpcaoExclusiva] = useState(false);
   const [novaOpcaoBase, setNovaOpcaoBase] = useState(false);
   const [novaOpcaoConsumo, setNovaOpcaoConsumo] = useState('1');
+  const [opcaoItemSel, setOpcaoItemSel] = useState(null); // item do estoque escolhido para virar opção
+  const [gruposAbertos, setGruposAbertos] = useState({}); // id do grupo -> expandido
+  const [novoCompAberto, setNovoCompAberto] = useState(false);
 
   // Combo (variação de venda: conjunto de produtos vendidos juntos)
   const [comboVisible, setComboVisible] = useState(false);
@@ -252,6 +277,13 @@ export default function EstoqueScreen({ navigation }) {
   };
 
   // ===== Entrada de estoque (sem preço de custo/venda) =====
+  // Estoque atual do produto na unidade informada (0 quando ainda não há registro).
+  const qtdEstoqueNaUnidade = (productId, unit) =>
+    estoque.find((e) => e.productId === productId && mesmaUnidade(e.unit, unit))?.quantity ?? 0;
+
+  // Unidade do item de estoque vinculado a uma op\u00e7\u00e3o de componente.
+  const unidadeDaOpcao = (op) => estoque.find((e) => e.id === op.estoqueId)?.unit;
+
   const abrirEntrada = () => {
     setEntradaProduto(null);
     setEntradaBusca('');
@@ -289,16 +321,16 @@ export default function EstoqueScreen({ navigation }) {
     }
     setEntradaValor(
       cfg && cfg.value != null
-        ? String(cfg.value)
+        ? formatarCampo(cfg.value)
         : entradaProduto.value != null
-        ? String(entradaProduto.value)
+        ? formatarCampo(entradaProduto.value)
         : ''
     );
     setEntradaCusto(
       cfg && cfg.cost != null
-        ? String(cfg.cost)
+        ? formatarCampo(cfg.cost)
         : entradaProduto.valuecusto != null
-        ? String(entradaProduto.valuecusto)
+        ? formatarCampo(entradaProduto.valuecusto)
         : ''
     );
   }, [entradaProduto, entradaUnidade, unidadesFracionais]);
@@ -428,8 +460,8 @@ export default function EstoqueScreen({ navigation }) {
       name: item.name || '',
       quantity: String(item.quantity ?? ''),
       unit: item.unit || '',
-      value: item.value != null ? String(item.value) : '',
-      valuecusto: item.valuecusto != null ? String(item.valuecusto) : '',
+      value: formatarCampo(item.value),
+      valuecusto: formatarCampo(item.valuecusto),
     });
     setEditVisible(true);
   };
@@ -445,8 +477,8 @@ export default function EstoqueScreen({ navigation }) {
         name: editForm.name.trim(),
         quantity: parseInt(editForm.quantity, 10) || 0,
         unit: editForm.unit || 'un',
-        value: parseFloat(editForm.value) || 0,
-        valuecusto: parseFloat(editForm.valuecusto) || 0,
+        value: paraNumero(editForm.value) || 0,
+        valuecusto: paraNumero(editForm.valuecusto) || 0,
         categoryId: editItem.categoryId ?? editItem.category?.id ?? null,
         contabiliza: editItem.contabiliza ?? true,
       });
@@ -501,11 +533,30 @@ export default function EstoqueScreen({ navigation }) {
     setNovaCompAdicional('2.50');
     setOpcaoBusca('');
     setOpcaoGrupoId(null);
+    setOpcaoItemSel(null);
+    setGruposAbertos({});
+    setNovoCompAberto(false);
     setNovaOpcaoValorExtra('0');
     setEditOpcaoId(null);
     setEditOpcaoValor('0');
     setCompVisible(true);
     await carregarComposicoes(item.id);
+  };
+
+  const alternarGrupo = (grupoId) => {
+    setGruposAbertos((prev) => ({ ...prev, [grupoId]: !prev[grupoId] }));
+  };
+
+  // Abre/fecha o formulário de nova opção de um grupo, sempre recomeçando da busca.
+  const alternarFormOpcao = (grupoId) => {
+    const abrindo = opcaoGrupoId !== grupoId;
+    setOpcaoGrupoId(abrindo ? grupoId : null);
+    setOpcaoItemSel(null);
+    setOpcaoBusca('');
+    setNovaOpcaoValorExtra('0');
+    setNovaOpcaoExclusiva(false);
+    setNovaOpcaoBase(false);
+    setNovaOpcaoConsumo('1');
   };
 
   const carregarComposicoes = async (estoqueId) => {
@@ -548,6 +599,7 @@ export default function EstoqueScreen({ navigation }) {
       setNovaCompMaxPorcoes('4');
       setNovaCompGratis('2');
       setNovaCompAdicional('2.50');
+      setNovoCompAberto(false);
       await carregarComposicoes(compItem.id);
     } catch (error) {
       Alert.alert('Erro', error.response?.data?.error || 'Erro ao criar componente');
@@ -630,6 +682,7 @@ export default function EstoqueScreen({ navigation }) {
       });
       setOpcaoBusca('');
       setOpcaoGrupoId(null);
+      setOpcaoItemSel(null);
       setNovaOpcaoValorExtra('0');
       setNovaOpcaoExclusiva(false);
       setNovaOpcaoBase(false);
@@ -769,12 +822,13 @@ export default function EstoqueScreen({ navigation }) {
     p.name?.toLowerCase().includes(entradaBusca.toLowerCase())
   );
 
-  const opcoesEstoqueFiltradas = estoque.filter(
-    (p) =>
-      compItem &&
-      p.id !== compItem.id &&
-      p.name?.toLowerCase().includes(opcaoBusca.toLowerCase())
-  );
+  const opcoesEstoqueFiltradas = estoque
+    .filter((p) => {
+      if (!compItem || p.id === compItem.id) return false;
+      const termo = opcaoBusca.trim().toLowerCase();
+      return !termo || `${p.name} ${p.unit}`.toLowerCase().includes(termo);
+    })
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)) || String(a.unit).localeCompare(String(b.unit)));
 
   return (
     <View style={styles.container}>
@@ -999,6 +1053,20 @@ export default function EstoqueScreen({ navigation }) {
               </Button>
             )}
 
+            {entradaProduto && (
+              <View style={styles.estoqueUnidadesBox}>
+                <Text style={styles.estoqueUnidadesTitulo}>Estoque atual por unidade</Text>
+                {unidadesDisponiveisEntrada().map((unit) => (
+                  <View key={unit} style={styles.estoqueUnidadeLinha}>
+                    <Text style={styles.estoqueUnidadeNome}>{unit}</Text>
+                    <Text style={styles.estoqueUnidadeQtd}>
+                      {formatarQtd(qtdEstoqueNaUnidade(entradaProduto.id, unit))}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
             <TextInput
               label="Quantidade *"
               value={entradaQuantidade}
@@ -1010,19 +1078,17 @@ export default function EstoqueScreen({ navigation }) {
             />
 
             <Text style={styles.label}>Unidade *</Text>
-            <View style={styles.pickerWrap}>
-              <Picker
-                selectedValue={entradaUnidade}
-                onValueChange={(value) => setEntradaUnidade(value)}
-                dropdownIconColor="#333"
-                mode="dropdown"
-                style={styles.picker}
-              >
-                {unidadesDisponiveisEntrada().map((unit) => (
-                  <Picker.Item key={unit} label={unit} value={unit} color="#111" />
-                ))}
-              </Picker>
-            </View>
+            <SelectPesquisavel
+              titulo="Unidade"
+              value={entradaUnidade}
+              options={unidadesDisponiveisEntrada().map((unit) => ({
+                value: unit,
+                label: entradaProduto
+                  ? `${unit} \u2014 estoque: ${formatarQtd(qtdEstoqueNaUnidade(entradaProduto.id, unit))}`
+                  : unit,
+              }))}
+              onChange={setEntradaUnidade}
+            />
 
             <TextInput
               label="Valor de venda (R$)"
@@ -1285,30 +1351,44 @@ export default function EstoqueScreen({ navigation }) {
             {loadingComp ? (
               <ActivityIndicator style={{ marginVertical: 16 }} color="#2196F3" />
             ) : (
-              composicoes.map((grupo) => (
+              composicoes.map((grupo) => {
+                const aberto = !!gruposAbertos[grupo.id];
+                return (
                 <Card key={grupo.id} style={styles.grupoCard}>
                   <Card.Content>
-                    <View style={styles.grupoHeader}>
-                      <Text style={styles.grupoNome}>
-                        {grupo.nome} {grupo.obrigatorio ? '(obrigatório)' : ''}
-                      </Text>
-                      <IconButton
-                        icon="tune-variant"
-                        size={18}
-                        iconColor="#2196F3"
-                        onPress={() =>
-                          editMontagemId === grupo.id
-                            ? setEditMontagemId(null)
-                            : abrirEdicaoMontagem(grupo)
-                        }
-                      />
-                      <IconButton
-                        icon="delete"
-                        size={18}
-                        iconColor="#FF5722"
-                        onPress={() => removerGrupoComponente(grupo.id)}
-                      />
-                    </View>
+                    <Pressable style={styles.grupoHeader} onPress={() => alternarGrupo(grupo.id)}>
+                      <Icon source={aberto ? 'chevron-up' : 'chevron-down'} size={22} color="#ccc" />
+                      <View style={styles.grupoTitulo}>
+                        <Text style={styles.grupoNome}>
+                          {grupo.nome}{grupo.obrigatorio ? ' (obrigatório)' : ''}
+                        </Text>
+                        <Text style={styles.grupoResumo}>
+                          {(grupo.opcoes || []).length} opção(ões)
+                        </Text>
+                      </View>
+                      {aberto && (
+                        <>
+                          <IconButton
+                            icon="tune-variant"
+                            size={18}
+                            iconColor="#2196F3"
+                            onPress={() =>
+                              editMontagemId === grupo.id
+                                ? setEditMontagemId(null)
+                                : abrirEdicaoMontagem(grupo)
+                            }
+                          />
+                          <IconButton
+                            icon="delete"
+                            size={18}
+                            iconColor="#FF5722"
+                            onPress={() => removerGrupoComponente(grupo.id)}
+                          />
+                        </>
+                      )}
+                    </Pressable>
+                    {aberto && (
+                    <View style={styles.grupoCorpo}>
                     {grupo.multiplo && grupo.valorAdicional > 0 && (
                       <Text style={styles.montagemInfo}>
                         Montagem: até {grupo.maxOpcoes} porções • {grupo.porcoesGratis} grátis • +R$ {formatarValor(grupo.valorAdicional)} por adicional
@@ -1345,35 +1425,23 @@ export default function EstoqueScreen({ navigation }) {
                         </Chip>
                         {montagemEdit.montagem && (
                           <View>
-                            <TextInput
+                            <CampoComRotulo
                               label="Máximo de porções"
                               value={montagemEdit.maxOpcoes}
                               onChangeText={(v) => setMontagemEdit((prev) => ({ ...prev, maxOpcoes: v }))}
                               keyboardType="numeric"
-                              mode="outlined"
-                              dense
-                              style={styles.input}
-                              theme={{ colors: { background: '#2a2a2a' } }}
                             />
-                            <TextInput
+                            <CampoComRotulo
                               label="Porções grátis"
                               value={montagemEdit.porcoesGratis}
                               onChangeText={(v) => setMontagemEdit((prev) => ({ ...prev, porcoesGratis: v }))}
                               keyboardType="numeric"
-                              mode="outlined"
-                              dense
-                              style={styles.input}
-                              theme={{ colors: { background: '#2a2a2a' } }}
                             />
-                            <TextInput
+                            <CampoComRotulo
                               label="Valor por porção adicional (R$)"
                               value={montagemEdit.valorAdicional}
                               onChangeText={(v) => setMontagemEdit((prev) => ({ ...prev, valorAdicional: v }))}
                               keyboardType="numeric"
-                              mode="outlined"
-                              dense
-                              style={styles.input}
-                              theme={{ colors: { background: '#2a2a2a' } }}
                             />
                           </View>
                         )}
@@ -1393,6 +1461,7 @@ export default function EstoqueScreen({ navigation }) {
                         <View style={styles.opcaoRow}>
                           <Text style={styles.opcaoTexto}>
                             • {op.nome}
+                            {unidadeDaOpcao(op) ? ` (${unidadeDaOpcao(op)})` : ''}
                             {op.valorExtra ? ` (+R$ ${formatarValor(op.valorExtra)})` : ''}
                             {op.base ? ' • base' : ''}
                             {op.exclusivo ? ' • exclusiva' : ''}
@@ -1430,15 +1499,12 @@ export default function EstoqueScreen({ navigation }) {
                         {editOpcaoId === op.id && (
                           <View>
                             <View style={styles.opcaoEditRow}>
-                              <TextInput
+                              <CampoComRotulo
                                 label="Valor adicional (R$)"
                                 value={editOpcaoValor}
                                 onChangeText={setEditOpcaoValor}
                                 keyboardType="numeric"
-                                mode="outlined"
-                                dense
-                                style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                                theme={{ colors: { background: '#2a2a2a' } }}
+                                style={{ flex: 1, marginBottom: 0 }}
                               />
                               <Button compact mode="contained-tonal" onPress={() => salvarValorExtraOpcao(op)}>
                                 Salvar
@@ -1468,155 +1534,194 @@ export default function EstoqueScreen({ navigation }) {
                       mode="text"
                       icon="plus"
                       textColor="#2196F3"
-                      onPress={() => {
-                        const abrindo = opcaoGrupoId !== grupo.id;
-                        setOpcaoGrupoId(abrindo ? grupo.id : null);
-                        setNovaOpcaoValorExtra('0');
-                      }}
+                      onPress={() => alternarFormOpcao(grupo.id)}
                     >
-                      Adicionar opção
+                      {opcaoGrupoId === grupo.id ? 'Cancelar nova opção' : 'Adicionar opção'}
                     </Button>
                     {opcaoGrupoId === grupo.id && (
-                      <View>
-                        <TextInput
-                          label="Buscar item do estoque"
-                          value={opcaoBusca}
-                          onChangeText={setOpcaoBusca}
-                          mode="outlined"
-                          dense
-                          style={styles.input}
-                          theme={{ colors: { background: '#2a2a2a' } }}
-                        />
-                        <TextInput
-                          label="Valor adicional deste componente (R$)"
-                          value={novaOpcaoValorExtra}
-                          onChangeText={setNovaOpcaoValorExtra}
-                          keyboardType="numeric"
-                          mode="outlined"
-                          dense
-                          style={styles.input}
-                          theme={{ colors: { background: '#2a2a2a' } }}
-                        />
-                        <View style={styles.regraChips}>
-                          <Chip
-                            compact
-                            selected={novaOpcaoBase}
-                            onPress={() => setNovaOpcaoBase(!novaOpcaoBase)}
-                            style={styles.regraChip}
-                          >
-                            Item base (já incluso)
-                          </Chip>
-                          <Chip
-                            compact
-                            selected={novaOpcaoExclusiva}
-                            onPress={() => setNovaOpcaoExclusiva(!novaOpcaoExclusiva)}
-                            style={styles.regraChip}
-                          >
-                            Exclusiva (fecha o grupo)
-                          </Chip>
-                        </View>
-                        <TextInput
-                          label="Ocupa quanto da quota (ex.: 2L ocupa 4)"
-                          value={novaOpcaoConsumo}
-                          onChangeText={setNovaOpcaoConsumo}
-                          keyboardType="numeric"
-                          mode="outlined"
-                          dense
-                          style={styles.input}
-                          theme={{ colors: { background: '#2a2a2a' } }}
-                        />
-                        <View style={styles.pickerLista}>
-                          {opcoesEstoqueFiltradas.slice(0, 15).map((e) => (
+                      <View style={styles.formOpcao}>
+                        {!opcaoItemSel ? (
+                          <>
+                            <CampoComRotulo
+                              label="1. Buscar item do estoque"
+                              placeholder="Nome ou unidade (ex.: Vibe, Dose)"
+                              value={opcaoBusca}
+                              onChangeText={setOpcaoBusca}
+                              autoCapitalize="none"
+                              style={{ marginBottom: 8 }}
+                            />
+                            <View style={styles.opcaoResultados}>
+                              {opcoesEstoqueFiltradas.slice(0, 15).map((e) => (
+                                <Pressable
+                                  key={e.id}
+                                  style={styles.opcaoResultado}
+                                  onPress={() => setOpcaoItemSel(e)}
+                                >
+                                  <Text style={styles.opcaoResultadoNome}>{e.name}</Text>
+                                  <Text style={styles.opcaoResultadoSub}>
+                                    {e.unit} • Estoque: {formatarQtd(e.quantity)}
+                                  </Text>
+                                </Pressable>
+                              ))}
+                              {opcoesEstoqueFiltradas.length === 0 && (
+                                <Text style={styles.dica}>Nenhum item encontrado.</Text>
+                              )}
+                              {opcoesEstoqueFiltradas.length > 15 && (
+                                <Text style={styles.dica}>
+                                  Mostrando 15 de {opcoesEstoqueFiltradas.length}. Refine a busca.
+                                </Text>
+                              )}
+                            </View>
+                          </>
+                        ) : (
+                          <>
+                            <Text style={styles.campoRotulo}>Item selecionado</Text>
+                            <Card style={styles.selecionadoCard}>
+                              <Card.Content style={styles.selecionadoContent}>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.selecionadoNome}>{opcaoItemSel.name}</Text>
+                                  <Text style={styles.opcaoResultadoSub}>
+                                    {opcaoItemSel.unit} • Estoque: {formatarQtd(opcaoItemSel.quantity)}
+                                  </Text>
+                                </View>
+                                <IconButton
+                                  icon="close"
+                                  size={18}
+                                  iconColor="#FF5722"
+                                  onPress={() => setOpcaoItemSel(null)}
+                                />
+                              </Card.Content>
+                            </Card>
+                            <CampoComRotulo
+                              label="2. Valor adicional deste componente (R$)"
+                              value={novaOpcaoValorExtra}
+                              onChangeText={setNovaOpcaoValorExtra}
+                              keyboardType="numeric"
+                            />
+                            <CampoComRotulo
+                              label="Ocupa quanto da quota (ex.: 2L ocupa 4)"
+                              value={novaOpcaoConsumo}
+                              onChangeText={setNovaOpcaoConsumo}
+                              keyboardType="numeric"
+                            />
+                            <View style={styles.regraChips}>
+                              <Chip
+                                compact
+                                selected={novaOpcaoBase}
+                                onPress={() => setNovaOpcaoBase(!novaOpcaoBase)}
+                                style={styles.regraChip}
+                              >
+                                Item base (já incluso)
+                              </Chip>
+                              <Chip
+                                compact
+                                selected={novaOpcaoExclusiva}
+                                onPress={() => setNovaOpcaoExclusiva(!novaOpcaoExclusiva)}
+                                style={styles.regraChip}
+                              >
+                                Exclusiva (fecha o grupo)
+                              </Chip>
+                            </View>
                             <Button
-                              key={e.id}
-                              mode="text"
-                              textColor="#fff"
-                              style={styles.pickerItem}
-                              contentStyle={{ justifyContent: 'flex-start' }}
-                              onPress={() => adicionarOpcaoComponente(grupo.id, e)}
+                              mode="contained-tonal"
+                              icon="check"
+                              onPress={() => adicionarOpcaoComponente(grupo.id, opcaoItemSel)}
                             >
-                              {e.name}
+                              Adicionar opção
                             </Button>
-                          ))}
-                        </View>
+                          </>
+                        )}
                       </View>
+                    )}
+                    </View>
                     )}
                   </Card.Content>
                 </Card>
-              ))
+                );
+              })
             )}
 
             <Divider style={styles.divider} />
-            <Text style={styles.subTitulo}>Novo componente</Text>
-            <TextInput
-              label="Nome do componente"
-              value={novaCompNome}
-              onChangeText={setNovaCompNome}
-              mode="outlined"
-              style={styles.input}
-              theme={{ colors: { background: '#2a2a2a' } }}
-            />
-            <Chip
-              selected={novaCompObrigatorio}
-              onPress={() => setNovaCompObrigatorio(!novaCompObrigatorio)}
-              style={{ marginBottom: 12, alignSelf: 'flex-start' }}
-            >
-              Obrigatório
-            </Chip>
-            <Chip
-              selected={novaCompMontagem}
-              onPress={() => setNovaCompMontagem(!novaCompMontagem)}
-              style={{ marginBottom: 12, alignSelf: 'flex-start' }}
-            >
-              Montagem (vários sabores)
-            </Chip>
-            {novaCompMontagem && (
-              <View style={{ marginBottom: 12 }}>
-                <Text style={styles.dica}>
-                  Cliente pode finalizar com 1 porção. As primeiras porções são grátis; cada porção além disso soma o valor adicional.
-                </Text>
-                <TextInput
-                  label="Máximo de porções"
-                  value={novaCompMaxPorcoes}
-                  onChangeText={setNovaCompMaxPorcoes}
-                  keyboardType="numeric"
-                  mode="outlined"
-                  dense
-                  style={styles.input}
-                  theme={{ colors: { background: '#2a2a2a' } }}
+            {!novoCompAberto ? (
+              <Button
+                mode="contained-tonal"
+                icon="plus"
+                onPress={() => setNovoCompAberto(true)}
+                style={{ marginBottom: 12 }}
+              >
+                Novo componente
+              </Button>
+            ) : (
+              <View style={styles.formOpcao}>
+                <Text style={styles.subTitulo}>Novo componente</Text>
+                <CampoComRotulo
+                  label="Nome do componente"
+                  value={novaCompNome}
+                  onChangeText={setNovaCompNome}
                 />
-                <TextInput
-                  label="Porções grátis"
-                  value={novaCompGratis}
-                  onChangeText={setNovaCompGratis}
-                  keyboardType="numeric"
-                  mode="outlined"
-                  dense
-                  style={styles.input}
-                  theme={{ colors: { background: '#2a2a2a' } }}
-                />
-                <TextInput
-                  label="Valor por porção adicional (R$)"
-                  value={novaCompAdicional}
-                  onChangeText={setNovaCompAdicional}
-                  keyboardType="numeric"
-                  mode="outlined"
-                  dense
-                  style={styles.input}
-                  theme={{ colors: { background: '#2a2a2a' } }}
-                />
+                <View style={styles.regraChips}>
+                  <Chip
+                    selected={novaCompObrigatorio}
+                    onPress={() => setNovaCompObrigatorio(!novaCompObrigatorio)}
+                    style={styles.regraChip}
+                  >
+                    Obrigatório
+                  </Chip>
+                  <Chip
+                    selected={novaCompMontagem}
+                    onPress={() => setNovaCompMontagem(!novaCompMontagem)}
+                    style={styles.regraChip}
+                  >
+                    Montagem (vários sabores)
+                  </Chip>
+                </View>
+                {novaCompMontagem && (
+                  <View>
+                    <Text style={styles.dica}>
+                      Cliente pode finalizar com 1 porção. As primeiras porções são grátis; cada porção além disso soma o valor adicional.
+                    </Text>
+                    <CampoComRotulo
+                      label="Máximo de porções"
+                      value={novaCompMaxPorcoes}
+                      onChangeText={setNovaCompMaxPorcoes}
+                      keyboardType="numeric"
+                    />
+                    <CampoComRotulo
+                      label="Porções grátis"
+                      value={novaCompGratis}
+                      onChangeText={setNovaCompGratis}
+                      keyboardType="numeric"
+                    />
+                    <CampoComRotulo
+                      label="Valor por porção adicional (R$)"
+                      value={novaCompAdicional}
+                      onChangeText={setNovaCompAdicional}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                )}
+                <View style={styles.modalButtons}>
+                  <Button
+                    mode="outlined"
+                    onPress={() => setNovoCompAberto(false)}
+                    style={styles.modalButton}
+                    textColor="#fff"
+                  >
+                    Cancelar
+                  </Button>
+                  <Button
+                    mode="contained-tonal"
+                    icon="plus"
+                    onPress={adicionarGrupoComponente}
+                    loading={savingComp}
+                    disabled={savingComp}
+                    style={styles.modalButton}
+                  >
+                    Adicionar
+                  </Button>
+                </View>
               </View>
             )}
-            <Button
-              mode="contained-tonal"
-              icon="plus"
-              onPress={adicionarGrupoComponente}
-              loading={savingComp}
-              disabled={savingComp}
-              style={{ marginBottom: 12 }}
-            >
-              Adicionar componente
-            </Button>
 
             <Button
               mode="outlined"
@@ -2004,17 +2109,6 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderColor: '#555',
   },
-  pickerWrap: {
-    backgroundColor: '#fff',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#ccc',
-    marginBottom: 12,
-    overflow: 'hidden',
-  },
-  picker: {
-    color: '#111',
-  },
   pickerLista: {
     marginBottom: 12,
     maxHeight: 300,
@@ -2039,8 +2133,80 @@ const styles = StyleSheet.create({
   },
   grupoHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 6,
+  },
+  grupoTitulo: {
+    flex: 1,
+  },
+  grupoResumo: {
+    color: '#999',
+    fontSize: 12,
+  },
+  grupoCorpo: {
+    marginTop: 8,
+  },
+  formOpcao: {
+    marginTop: 8,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#333',
+    backgroundColor: '#1c1c1c',
+  },
+  campoRotuloWrap: {
+    marginBottom: 12,
+  },
+  campoRotulo: {
+    color: '#ddd',
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  opcaoResultados: {
+    marginBottom: 4,
+  },
+  opcaoResultado: {
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#333',
+  },
+  opcaoResultadoNome: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  opcaoResultadoSub: {
+    color: '#4CAF50',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  estoqueUnidadesBox: {
+    backgroundColor: '#222',
+    borderRadius: 6,
+    padding: 10,
+    marginBottom: 12,
+  },
+  estoqueUnidadesTitulo: {
+    color: '#aaa',
+    fontSize: 12,
+    marginBottom: 6,
+  },
+  estoqueUnidadeLinha: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  estoqueUnidadeNome: {
+    color: '#fff',
+    fontSize: 13,
+  },
+  estoqueUnidadeQtd: {
+    color: '#4CAF50',
+    fontSize: 13,
+    fontWeight: 'bold',
   },
   grupoNome: {
     color: '#fff',

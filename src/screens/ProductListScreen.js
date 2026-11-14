@@ -21,7 +21,7 @@ import {
 } from 'react-native-paper';
 import SelectPesquisavel from '../components/SelectPesquisavel';
 import api from '../services/api';
-import { formatarValor } from '../utils/format';
+import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
 import ListaPorCategoria from '../components/ListaPorCategoria';
 
 // Rótulo fixo acima do campo (evita o label flutuante cortado pela borda no tema escuro).
@@ -46,6 +46,19 @@ function precoExibicao(produto) {
   const entradas = precosPorUnidade(produto);
   const entrada = entradas.find(([u]) => u === produto.unit) || entradas.find(([, cfg]) => cfg.value != null);
   return entrada && entrada[1].value != null ? entrada[1].value : base;
+}
+
+// Preços por unidade como texto de campo (vírgula decimal).
+function unitPricesParaCampos(up) {
+  const out = {};
+  Object.entries(up && typeof up === 'object' ? up : {}).forEach(([u, cfg]) => {
+    if (!cfg) return;
+    const entry = {};
+    if (cfg.value != null) entry.value = formatarCampo(cfg.value);
+    if (cfg.cost != null) entry.cost = formatarCampo(cfg.cost);
+    out[u] = entry;
+  });
+  return out;
 }
 
 export default function ProductListScreen({ navigation }) {
@@ -151,14 +164,18 @@ export default function ProductListScreen({ navigation }) {
       Alert.alert('Atenção', 'Preencha nome, preço de venda e preço de custo');
       return;
     }
+    if (isNaN(paraNumero(preco)) || isNaN(paraNumero(precoCusto))) {
+      Alert.alert('Atenção', 'Informe valores numéricos válidos para venda e custo');
+      return;
+    }
 
     setLoading(true);
     try {
       await api.post('/api/products', {
         name: nomeProduto,
         unit: unitProduto || 'UNIDADE',
-        value: parseFloat(preco),
-        valuecusto: parseFloat(precoCusto),
+        value: paraNumero(preco),
+        valuecusto: paraNumero(precoCusto),
         categoryId: selectedCategoryId,
         baseUnit: baseUnitProduto || null,
         unitPrices: normalizarUnitPrices(unitPricesEdit),
@@ -179,10 +196,14 @@ export default function ProductListScreen({ navigation }) {
     setProdutoSelecionado(produto);
     setBaseUnitEdit(produto.baseUnit || null);
     setHiddenUnitsEdit(Array.isArray(produto.pdvHiddenUnits) ? produto.pdvHiddenUnits : []);
-    setUnitPricesEdit(produto.unitPrices && typeof produto.unitPrices === 'object' ? produto.unitPrices : {});
+    setUnitPricesEdit(unitPricesParaCampos(produto.unitPrices));
     setEditNome(produto.name || '');
-    setEditValue(produto.value != null ? String(produto.value) : '');
-    setEditValueCusto(produto.valuecusto != null ? String(produto.valuecusto) : '');
+    // Quando o valor do produto está zerado, mostra o da unidade principal (igual à lista).
+    const entradaPrincipal = produto.unitPrices?.[produto.unit];
+    const valorEdit = Number(produto.value) > 0 ? produto.value : entradaPrincipal?.value ?? produto.value;
+    const custoEdit = Number(produto.valuecusto) > 0 ? produto.valuecusto : entradaPrincipal?.cost ?? produto.valuecusto;
+    setEditValue(formatarCampo(valorEdit));
+    setEditValueCusto(formatarCampo(custoEdit));
     setEditCategoryId(produto.categoryId ?? produto.category?.id ?? null);
     setModalDetalhes(true);
   };
@@ -219,8 +240,8 @@ export default function ProductListScreen({ navigation }) {
         const dv = produtoSelecionado?.value != null ? produtoSelecionado.value : (editValue || '');
         const dc = produtoSelecionado?.valuecusto != null ? produtoSelecionado.valuecusto : (editValueCusto || '');
         const entry = {};
-        if (dv !== '' && dv != null) entry.value = String(dv);
-        if (dc !== '' && dc != null) entry.cost = String(dc);
+        if (dv !== '' && dv != null) entry.value = formatarCampo(dv);
+        if (dc !== '' && dc != null) entry.cost = formatarCampo(dc);
         up[u] = Object.keys(entry).length ? entry : { value: '0' };
       }
       return up;
@@ -263,7 +284,7 @@ export default function ProductListScreen({ navigation }) {
       ['value', 'cost'].forEach((field) => {
         const raw = cfg?.[field];
         if (raw !== undefined && raw !== null && String(raw) !== '') {
-          const n = parseFloat(String(raw).replace(',', '.'));
+          const n = paraNumero(raw);
           if (!isNaN(n)) entry[field] = n;
         }
       });
@@ -280,16 +301,38 @@ export default function ProductListScreen({ navigation }) {
     }
     setSavingConfig(true);
     try {
+      const novoValor = paraNumero(editValue) || 0;
+      const novoCusto = paraNumero(editValueCusto) || 0;
+      const unitPrices = normalizarUnitPrices(unitPricesEdit);
+      let value = novoValor;
+      let valuecusto = novoCusto;
+
+      // A unidade principal usa o mesmo valor do produto: o que foi alterado prevalece nos dois lugares.
+      const unidadePrincipal = produtoSelecionado.unit;
+      const atual = unitPrices[unidadePrincipal];
+      if (atual) {
+        const original = normalizarUnitPrices(produtoSelecionado.unitPrices)[unidadePrincipal] || {};
+        const sincronizar = (campo, novoProduto, produtoOriginal) => {
+          const produtoMudou = novoProduto !== produtoOriginal;
+          const unidadeMudou = atual[campo] !== original[campo];
+          if (produtoMudou && !unidadeMudou) atual[campo] = novoProduto;
+          else if (unidadeMudou && !produtoMudou && atual[campo] != null) return atual[campo];
+          return novoProduto;
+        };
+        value = sincronizar('value', novoValor, Number(produtoSelecionado.value) || 0);
+        valuecusto = sincronizar('cost', novoCusto, Number(produtoSelecionado.valuecusto) || 0);
+      }
+
       await api.put(`/api/products/${produtoSelecionado.id}`, {
         name: editNome.trim(),
         quantity: produtoSelecionado.quantity ?? 0,
         unit: produtoSelecionado.unit,
-        value: parseFloat(editValue) || 0,
-        valuecusto: parseFloat(editValueCusto) || 0,
+        value,
+        valuecusto,
         categoryId: editCategoryId || null,
         baseUnit: baseUnitEdit || null,
         pdvHiddenUnits: hiddenUnitsEdit,
-        unitPrices: normalizarUnitPrices(unitPricesEdit),
+        unitPrices,
       });
       Alert.alert('Sucesso', 'Produto atualizado!');
       setModalDetalhes(false);
@@ -425,8 +468,8 @@ export default function ProductListScreen({ navigation }) {
       return;
     }
     const isPorcao = unitTipo === 'porcao';
-    const valorNum = parseFloat(unitValor);
-    const fracNum = parseFloat(unitFracionado);
+    const valorNum = paraNumero(unitValor);
+    const fracNum = paraNumero(unitFracionado);
     if (!isPorcao && (unitValor.trim() === '' || isNaN(valorNum) || valorNum <= 0)) {
       Alert.alert('Atenção', 'Digite um número válido maior que zero!');
       return;
@@ -542,7 +585,7 @@ export default function ProductListScreen({ navigation }) {
                     </View>
                   )}
 
-                  <View style={styles.produtoFooter}>
+                  {/* <View style={styles.produtoFooter}>
                     <Chip
                       mode="outlined"
                       icon="package-variant"
@@ -553,7 +596,7 @@ export default function ProductListScreen({ navigation }) {
                     >
                       Estoque: {produto.quantity || 0} {produto.unit}
                     </Chip>
-                  </View>
+                  </View> */}
                 </Card.Content>
               </Card>
               )}
@@ -667,7 +710,7 @@ export default function ProductListScreen({ navigation }) {
             <>
               <Text style={styles.modalTitle}>{produtoSelecionado.name}</Text>
 
-              <View style={styles.detalheItem}>
+              {/* <View style={styles.detalheItem}>
                 <Text style={styles.detalheLabel}>Estoque Atual:</Text>
                 <Text
                   style={[
@@ -678,7 +721,7 @@ export default function ProductListScreen({ navigation }) {
                 >
                   {produtoSelecionado.quantity || 0} {produtoSelecionado.unit}
                 </Text>
-              </View>
+              </View> */}
 
               <ScrollView>
                 <Text style={styles.configTitulo}>Dados do Produto</Text>
@@ -935,7 +978,7 @@ export default function ProductListScreen({ navigation }) {
                   keyboardType="decimal-pad"
                   style={styles.input}
                 />
-                {unitFracionado !== '' && parseFloat(unitFracionado) > 0 && (
+                {unitFracionado !== '' && paraNumero(unitFracionado) > 0 && (
                   <Text style={styles.unitHint}>
                     1 unidade-pai → {unitFracionado} {(unitEditando || unitNome) || 'un'}(s)
                   </Text>

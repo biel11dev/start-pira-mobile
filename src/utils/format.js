@@ -29,6 +29,31 @@ export function formatarMoeda(valor) {
 }
 
 /**
+ * Converte texto digitado ("1,5", "1.5" ou "1.234,50") em número; NaN se inválido.
+ * @param {string|number|null|undefined} texto
+ * @returns {number}
+ */
+export function paraNumero(texto) {
+  const s = String(texto ?? '').trim();
+  if (s === '') return NaN;
+  return Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s);
+}
+
+/**
+ * Valor numérico como texto de campo de formulário, com vírgula decimal e sem separador de milhar.
+ * Ex.: 0.2 -> "0,20"; 1.5 -> "1,50"; textos já digitados são mantidos.
+ * @param {number|string|null|undefined} valor
+ * @returns {string}
+ */
+export function formatarCampo(valor) {
+  if (valor === null || valor === undefined || valor === '') return '';
+  if (typeof valor === 'string') return valor;
+  if (!Number.isFinite(valor)) return '';
+  const casas = Math.max(2, (String(valor).split('.')[1] || '').length);
+  return valor.toFixed(casas).replace('.', ',');
+}
+
+/**
  * Converte um texto digitado pelo usuário (que pode usar vírgula ou ponto)
  * para um número JavaScript válido. Retorna 0 se inválido.
  * @param {string|number} texto

@@ -2,6 +2,7 @@ import React, { createContext, useState, useEffect, useContext } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../services/api';
+import { salvarCredencialOffline, verificarCredencialOffline } from '../offline/credencial';
 
 const AuthContext = createContext({});
 
@@ -54,6 +55,10 @@ export const AuthProvider = ({ children }) => {
 
       console.log('✅ [AUTH] Login realizado com sucesso!');
       setUser(user);
+      // Habilita o acesso offline neste aparelho (em segundo plano, sem atrasar o login).
+      salvarCredencialOffline(email, senha, { token, user }).catch((e) =>
+        console.warn('Falha ao salvar acesso offline:', e.message)
+      );
       return { success: true };
     } catch (error) {
       console.error('❌ [AUTH] Erro ao fazer login:', error);
@@ -64,11 +69,26 @@ export const AuthProvider = ({ children }) => {
         data: error.response?.data,
       });
       
+      // Sem conexão: entra com o último acesso salvo neste aparelho, se usuário e senha conferirem.
+      if (!error.response) {
+        try {
+          const acessoOffline = await verificarCredencialOffline(email, senha);
+          if (acessoOffline) {
+            await AsyncStorage.setItem('userToken', acessoOffline.token);
+            await AsyncStorage.setItem('userData', JSON.stringify(acessoOffline.user));
+            setUser(acessoOffline.user);
+            return { success: true, offline: true };
+          }
+        } catch (e) {
+          console.warn('Falha ao verificar acesso offline:', e.message);
+        }
+      }
+
       // Erro de rede
       if (error.message === 'Network Error' || error.code === 'ERR_NETWORK') {
         return {
           success: false,
-          message: 'Não foi possível conectar ao servidor. Verifique sua conexão com a internet e se o servidor está acessível.',
+          message: 'Não foi possível conectar ao servidor. Sem internet, só é possível entrar com um usuário que já fez login online neste aparelho.',
         };
       }
       
