@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
   TouchableOpacity,
 } from 'react-native';
@@ -20,6 +19,7 @@ import {
 } from 'react-native-paper';
 import { Picker } from '@react-native-picker/picker';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 
 export default function DespesaScreen({ navigation }) {
   const [despesas, setDespesas] = useState([]);

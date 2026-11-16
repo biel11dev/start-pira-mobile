@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
   Pressable,
 } from 'react-native';
@@ -25,6 +24,7 @@ import {
   SegmentedButtons,
 } from 'react-native-paper';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 import ListaPorCategoria from '../components/ListaPorCategoria';

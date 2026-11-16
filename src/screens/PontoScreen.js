@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
   TextInput,
   ActivityIndicator,
@@ -20,6 +19,7 @@ import {
   Divider,
 } from 'react-native-paper';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { formatarValor } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 
@@ -1261,6 +1261,7 @@ export default function PontoScreen({ navigation }) {
           onDismiss={() => setModalMetaSemanal(false)}
           contentContainerStyle={styles.modalContent}
         >
+          <ScrollView>
           <Text style={styles.modalTitle}>Definir Meta para Semana Específica</Text>
           
           {metaSemanalFuncionario && (
@@ -1387,6 +1388,7 @@ export default function PontoScreen({ navigation }) {
               Cancelar
             </Button>
           </View>
+          </ScrollView>
         </Modal>
 
         {/* Modal: detalhamento dos Gastos Bar */}

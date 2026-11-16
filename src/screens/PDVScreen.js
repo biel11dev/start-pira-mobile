@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
   Image,
   Linking,
@@ -27,6 +26,7 @@ import {
   Checkbox,
 } from 'react-native-paper';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { useAuth } from '../context/AuthContext';
 import { formatarValor } from '../utils/format';
 
@@ -244,6 +244,8 @@ export default function PDVScreen({ navigation }) {
   const [pedidosOnline, setPedidosOnline] = useState([]);
   const [onlineStatusFiltro, setOnlineStatusFiltro] = useState('');
   const [loadingOnline, setLoadingOnline] = useState(false);
+  const [carregandoProdutos, setCarregandoProdutos] = useState(true);
+  const [carregandoConfig, setCarregandoConfig] = useState({}); // cupons | taxas | limites | formas
   const [atualizandoStatusId, setAtualizandoStatusId] = useState(null);
 
   useEffect(() => {
@@ -269,6 +271,7 @@ export default function PDVScreen({ navigation }) {
   };
 
   const carregarProdutos = async () => {
+    setCarregandoProdutos(true);
     try {
       const response = await api.get('/api/estoque_prod');
       // Lista completa (todas as unidades) usada para checar conversão de composição.
@@ -284,6 +287,8 @@ export default function PDVScreen({ navigation }) {
     } catch (error) {
       console.error('Erro ao carregar produtos:', error);
       Alert.alert('Erro', 'Não foi possível carregar os produtos');
+    } finally {
+      setCarregandoProdutos(false);
     }
   };
 
@@ -535,19 +540,24 @@ export default function PDVScreen({ navigation }) {
   };
 
   // ---- Config. Venda ----
+  const marcarCarregandoConfig = (chave, valor) =>
+    setCarregandoConfig((prev) => ({ ...prev, [chave]: valor }));
   const carregarCupons = async () => {
+    marcarCarregandoConfig('cupons', true);
     try {
       const r = await api.get('/api/pdv-cupons');
       setCupons(r.data || []);
-    } catch (e) { /* silencioso */ }
+    } catch (e) { /* silencioso */ } finally { marcarCarregandoConfig('cupons', false); }
   };
   const carregarTaxas = async () => {
+    marcarCarregandoConfig('taxas', true);
     try {
       const r = await api.get('/api/pdv-taxas');
       setTaxas(r.data || []);
-    } catch (e) { /* silencioso */ }
+    } catch (e) { /* silencioso */ } finally { marcarCarregandoConfig('taxas', false); }
   };
   const carregarConfigLimites = async () => {
+    marcarCarregandoConfig('limites', true);
     try {
       let r = await api.get('/api/pdv-config');
       if ((r.data || []).length === 0) {
@@ -555,9 +565,10 @@ export default function PDVScreen({ navigation }) {
         r = await api.get('/api/pdv-config');
       }
       setConfigLimites(r.data || []);
-    } catch (e) { /* silencioso */ }
+    } catch (e) { /* silencioso */ } finally { marcarCarregandoConfig('limites', false); }
   };
   const carregarFormasConfig = async () => {
+    marcarCarregandoConfig('formas', true);
     try {
       const r = await api.get('/api/pdv-formas-pagamento');
       setFormasConfig(r.data || []);
@@ -566,6 +577,7 @@ export default function PDVScreen({ navigation }) {
       const c = await api.get('/api/point/config');
       setPointConfig(c.data || null);
     } catch (e) { setPointConfig(null); }
+    marcarCarregandoConfig('formas', false);
   };
 
   const togglePointForma = async (id, campo, valor) => {
@@ -588,6 +600,23 @@ export default function PDVScreen({ navigation }) {
       Alert.alert('Erro', error.response?.data?.error || 'Erro ao listar maquininhas');
     } finally {
       setLoadingPointTerminals(false);
+    }
+  };
+
+  const verificarIntegracaoMp = async () => {
+    try {
+      const { data } = await api.get('/api/point/diagnostico');
+      const linhas = data.problemas?.length
+        ? data.problemas.map((p) => `• ${p}`)
+        : ['Tudo certo com a integração.'];
+      if (data.nomesParecidos?.length) {
+        linhas.push(`\nVariáveis com nome parecido encontradas: ${data.nomesParecidos.join(', ')}`);
+      }
+      if (data.tipoCredencial) linhas.push(`\nCredencial: ${data.tipoCredencial}`);
+      linhas.push(`\nCadastre este webhook no Mercado Pago:\n${data.webhookUrlEsperada}`);
+      Alert.alert('Integração Mercado Pago', linhas.join('\n'));
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Não foi possível verificar a integração');
     }
   };
 
@@ -1927,6 +1956,12 @@ export default function PDVScreen({ navigation }) {
           />
 
           <ScrollView style={styles.produtosList}>
+            {carregandoProdutos && produtos.length === 0 && (
+              <View style={styles.loadingBox}>
+                <ActivityIndicator size="large" color="#2196F3" />
+                <Text style={styles.loadingTexto}>Carregando produtos...</Text>
+              </View>
+            )}
             {(() => {
               // Agrupa produtos pelo productId (mesmo produto, unidades diferentes)
               const groups = {};
@@ -2698,7 +2733,9 @@ export default function PDVScreen({ navigation }) {
                   Criar cupom
                 </Button>
                 <Divider style={styles.divider} />
-                {cupons.length === 0 ? (
+                {carregandoConfig.cupons && cupons.length === 0 ? (
+                  <Text style={styles.subModuloVazio}>Carregando cupons...</Text>
+                ) : cupons.length === 0 ? (
                   <Text style={styles.subModuloVazio}>Nenhum cupom cadastrado.</Text>
                 ) : (
                   cupons.map((c) => (
@@ -2764,7 +2801,9 @@ export default function PDVScreen({ navigation }) {
                   Criar taxa
                 </Button>
                 <Divider style={styles.divider} />
-                {taxas.length === 0 ? (
+                {carregandoConfig.taxas && taxas.length === 0 ? (
+                  <Text style={styles.subModuloVazio}>Carregando taxas...</Text>
+                ) : taxas.length === 0 ? (
                   <Text style={styles.subModuloVazio}>Nenhuma taxa cadastrada.</Text>
                 ) : (
                   taxas.map((t) => (
@@ -2793,7 +2832,9 @@ export default function PDVScreen({ navigation }) {
           {configTab === 'limites' && (
             <Card style={styles.saqueCard}>
               <Card.Content>
-                {configLimites.length === 0 ? (
+                {carregandoConfig.limites && configLimites.length === 0 ? (
+                  <Text style={styles.subModuloVazio}>Carregando configurações...</Text>
+                ) : configLimites.length === 0 ? (
                   <Text style={styles.subModuloVazio}>Nenhuma configuração.</Text>
                 ) : (
                   configLimites.map((cfg) => (
@@ -2838,7 +2879,9 @@ export default function PDVScreen({ navigation }) {
                   <IconButton icon="plus" iconColor="#4caf50" onPress={criarFormaConfig} />
                 </View>
                 <Divider style={styles.divider} />
-                {formasConfig.length === 0 ? (
+                {carregandoConfig.formas && formasConfig.length === 0 ? (
+                  <Text style={styles.subModuloVazio}>Carregando formas de pagamento...</Text>
+                ) : formasConfig.length === 0 ? (
                   <Text style={styles.subModuloVazio}>Nenhuma forma cadastrada.</Text>
                 ) : (
                   formasConfig.map((f) => (
@@ -2888,6 +2931,15 @@ export default function PDVScreen({ navigation }) {
                 {/* Maquininha Mercado Pago Point */}
                 <Divider style={styles.divider} />
                 <Text style={styles.pointConfigTitulo}>Maquininha Mercado Pago Point</Text>
+                <Button
+                  mode="outlined"
+                  icon="stethoscope"
+                  onPress={verificarIntegracaoMp}
+                  textColor="#fff"
+                  style={{ marginTop: 8 }}
+                >
+                  Verificar integração
+                </Button>
                 {!pointConfig?.tokenConfigured ? (
                   <Text style={styles.saqueInfo}>
                     A integração com a maquininha ainda não está disponível. Verifique se o
@@ -4065,6 +4117,7 @@ export default function PDVScreen({ navigation }) {
           onDismiss={() => setAbrirCaixaVisible(false)}
           contentContainerStyle={styles.modalContent}
         >
+          <ScrollView>
           <Text style={styles.modalTitle}>Abrir Novo Caixa</Text>
           <Text style={styles.caixaFechadoInfo}>Horário de funcionamento: 17h às 06h</Text>
           <TextInput
@@ -4118,6 +4171,7 @@ export default function PDVScreen({ navigation }) {
               Abrir Caixa
             </Button>
           </View>
+          </ScrollView>
         </Modal>
 
         {/* Modal Fechar Caixa */}
@@ -4126,6 +4180,7 @@ export default function PDVScreen({ navigation }) {
           onDismiss={() => setFecharCaixaVisible(false)}
           contentContainerStyle={styles.modalContent}
         >
+          <ScrollView>
           <Text style={styles.modalTitle}>Fechar Caixa</Text>
           <Text style={styles.caixaFechadoInfo}>
             Saldo atual: R$ {formatarValor(caixaAtual?.saldoAtual || 0)}
@@ -4153,6 +4208,7 @@ export default function PDVScreen({ navigation }) {
               Fechar Caixa
             </Button>
           </View>
+          </ScrollView>
         </Modal>
       </Portal>
     </View>
@@ -4686,6 +4742,15 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     marginTop: 16,
     textAlign: 'center',
+  },
+  loadingBox: {
+    alignItems: 'center',
+    paddingTop: 40,
+  },
+  loadingTexto: {
+    color: '#999',
+    marginTop: 12,
+    fontSize: 15,
   },
   comandaCard: {
     marginBottom: 10,

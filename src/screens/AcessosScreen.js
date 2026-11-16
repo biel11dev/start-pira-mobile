@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
 } from 'react-native';
 import {
@@ -18,6 +17,7 @@ import {
   ActivityIndicator,
 } from 'react-native-paper';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 
 export default function AcessosScreen({ navigation }) {
   const [usuarios, setUsuarios] = useState([]);

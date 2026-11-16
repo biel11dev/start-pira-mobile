@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
 } from 'react-native';
 import {
@@ -18,9 +17,11 @@ import {
   Chip,
   IconButton,
   Divider,
+  ActivityIndicator,
 } from 'react-native-paper';
 import SelectPesquisavel from '../components/SelectPesquisavel';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
 import ListaPorCategoria from '../components/ListaPorCategoria';
 
@@ -63,6 +64,9 @@ function unitPricesParaCampos(up) {
 
 export default function ProductListScreen({ navigation }) {
   const [produtos, setProdutos] = useState([]);
+  const [carregandoProdutos, setCarregandoProdutos] = useState(true);
+  const [carregandoCategorias, setCarregandoCategorias] = useState(true);
+  const [carregandoUnidades, setCarregandoUnidades] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
   const [modalDetalhes, setModalDetalhes] = useState(false);
   const [produtoSelecionado, setProdutoSelecionado] = useState(null);
@@ -117,20 +121,26 @@ export default function ProductListScreen({ navigation }) {
   }, []);
 
   const carregarProdutos = async () => {
+    setCarregandoProdutos(true);
     try {
       const response = await api.get('/api/products');
       setProdutos(response.data || []);
     } catch (error) {
       console.error('❌ Erro ao carregar produtos:', error);
+    } finally {
+      setCarregandoProdutos(false);
     }
   };
 
   const carregarCategorias = async () => {
+    setCarregandoCategorias(true);
     try {
       const response = await api.get('/api/categories');
       setCategorias(response.data || []);
     } catch (error) {
       console.error('❌ Erro ao carregar categorias:', error);
+    } finally {
+      setCarregandoCategorias(false);
     }
   };
 
@@ -426,11 +436,14 @@ export default function ProductListScreen({ navigation }) {
 
   // ===================== Unidades (equivalências) =====================
   const carregarUnidades = async () => {
+    setCarregandoUnidades(true);
     try {
       const res = await api.get('/api/unit-equivalences');
       setUnidades(res.data || []);
     } catch (error) {
       console.error('❌ Erro ao carregar unidades:', error);
+    } finally {
+      setCarregandoUnidades(false);
     }
   };
 
@@ -544,7 +557,12 @@ export default function ProductListScreen({ navigation }) {
         />
 
         <ScrollView style={styles.lista} contentContainerStyle={styles.listaConteudo}>
-          {produtosFiltrados.length === 0 ? (
+          {carregandoProdutos && produtos.length === 0 ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#2196F3" />
+              <Text style={styles.loadingText}>Carregando produtos...</Text>
+            </View>
+          ) : produtosFiltrados.length === 0 ? (
             <Text style={styles.semDados}>Nenhum produto cadastrado</Text>
           ) : (
             <ListaPorCategoria
@@ -883,7 +901,9 @@ export default function ProductListScreen({ navigation }) {
 
             <Divider style={styles.crudDivider} />
             <Text style={styles.configTitulo}>Categorias existentes</Text>
-            {categorias.length === 0 && (
+            {carregandoCategorias && categorias.length === 0 ? (
+              <Text style={styles.configVazio}>Carregando categorias...</Text>
+            ) : categorias.length === 0 && (
               <Text style={styles.configVazio}>Nenhuma categoria cadastrada.</Text>
             )}
             {categorias.map((c) => (
@@ -1010,7 +1030,9 @@ export default function ProductListScreen({ navigation }) {
 
             <Divider style={styles.crudDivider} />
             <Text style={styles.configTitulo}>Unidades existentes</Text>
-            {unidades.length === 0 && (
+            {carregandoUnidades && unidades.length === 0 ? (
+              <Text style={styles.configVazio}>Carregando unidades...</Text>
+            ) : unidades.length === 0 && (
               <Text style={styles.configVazio}>Nenhuma unidade cadastrada.</Text>
             )}
             {unidades.map((u) => (
@@ -1149,6 +1171,15 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     padding: 40,
     color: '#999',
+    fontSize: 16,
+  },
+  loadingContainer: {
+    alignItems: 'center',
+    paddingTop: 60,
+  },
+  loadingText: {
+    color: '#999',
+    marginTop: 16,
     fontSize: 16,
   },
   produtoCard: {

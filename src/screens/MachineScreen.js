@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
   TouchableOpacity,
 } from 'react-native';
@@ -20,6 +19,7 @@ import {
   IconButton,
 } from 'react-native-paper';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { formatarValor } from '../utils/format';
 
 export default function MachineScreen({ navigation }) {

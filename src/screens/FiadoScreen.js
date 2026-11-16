@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   StyleSheet,
-  ScrollView,
   Alert,
 } from 'react-native';
 import {
@@ -21,6 +20,7 @@ import {
 } from 'react-native-paper';
 import { Picker } from '@react-native-picker/picker';
 import api from '../services/api';
+import ScrollView from '../components/ScrollFormulario';
 import { formatarValor } from '../utils/format';
 
 export default function FiadoScreen({ navigation }) {
@@ -342,6 +342,7 @@ export default function FiadoScreen({ navigation }) {
           onDismiss={() => setModalAddCliente(false)}
           contentContainerStyle={styles.modal}
         >
+          <ScrollView>
           <Text style={styles.modalTitle}>Novo Cliente</Text>
 
           <TextInput
@@ -372,6 +373,7 @@ export default function FiadoScreen({ navigation }) {
               Adicionar Cliente
             </Button>
           </View>
+          </ScrollView>
         </Modal>
 
         {/* Modal Detalhes do Cliente */}
