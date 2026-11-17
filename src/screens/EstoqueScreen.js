@@ -1346,7 +1346,11 @@ export default function EstoqueScreen({ navigation }) {
         >
           <ScrollView>
             <Text style={styles.modalTitle}>Componentes</Text>
-            {compItem && <Text style={styles.dica}>{compItem.name}</Text>}
+            {compItem && (
+              <Text style={styles.dica}>
+                {compItem.name} — {compItem.unit || 'unidade'}
+              </Text>
+            )}
 
             {loadingComp ? (
               <ActivityIndicator style={{ marginVertical: 16 }} color="#2196F3" />

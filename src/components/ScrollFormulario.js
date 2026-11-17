@@ -1,36 +1,41 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, TextInput as TextInputNativo } from 'react-native';
+import { Dimensions, Keyboard, ScrollView, StyleSheet, TextInput as TextInputNativo } from 'react-native';
 
 const ALTURA_TECLADO_PADRAO = 320;
-const FOLGA_NO_TOPO = 60;
+const MARGEM_SOBRE_TECLADO = 24;
 
-// ScrollView que, com o teclado aberto, rola o campo em foco para a parte visível (acima do teclado).
+// ScrollView que, com o teclado aberto, rola o conteúdo só o suficiente para o campo em foco
+// não ficar escondido atrás do teclado. Campos já visíveis (ex.: no topo) não se movem.
 // Substitui o ScrollView do react-native sem mudar o uso: aceita as mesmas props e ref.
 const ScrollFormulario = forwardRef(function ScrollFormulario(
-  { contentContainerStyle, keyboardShouldPersistTaps = 'handled', ...props },
+  { contentContainerStyle, keyboardShouldPersistTaps = 'handled', onScroll, horizontal, ...props },
   refExterna
 ) {
   const ref = useRef(null);
   const campoAnterior = useRef(null);
+  const offsetAtual = useRef(0);
+  const topoTeclado = useRef(Dimensions.get('window').height);
   const [alturaTeclado, setAlturaTeclado] = useState(0);
 
   useImperativeHandle(refExterna, () => ref.current);
 
-  const rolarParaCampoFocado = () => {
+  const rolarSeEscondido = () => {
     const campo = TextInputNativo.State?.currentlyFocusedInput?.();
-    const interno = ref.current?.getInnerViewRef?.();
-    if (!campo || !interno || !campo.measureLayout) return;
-    // Falha silenciosa quando o campo em foco não está dentro deste ScrollView.
-    campo.measureLayout(
-      interno,
-      (_x, y) => ref.current?.scrollTo({ y: Math.max(0, y - FOLGA_NO_TOPO), animated: true }),
-      () => {}
-    );
+    if (!campo?.measureInWindow) return;
+    campo.measureInWindow((_x, y, _largura, altura) => {
+      const excesso = y + altura + MARGEM_SOBRE_TECLADO - topoTeclado.current;
+      if (excesso > 0) {
+        ref.current?.scrollTo({ y: offsetAtual.current + excesso, animated: true });
+      }
+    });
   };
 
   useEffect(() => {
+    if (horizontal) return undefined;
     const mostrar = Keyboard.addListener('keyboardDidShow', (evento) => {
-      setAlturaTeclado(evento?.endCoordinates?.height || ALTURA_TECLADO_PADRAO);
+      const coords = evento?.endCoordinates;
+      topoTeclado.current = coords?.screenY || Dimensions.get('window').height - (coords?.height || ALTURA_TECLADO_PADRAO);
+      setAlturaTeclado(coords?.height || ALTURA_TECLADO_PADRAO);
       campoAnterior.current = null;
     });
     const esconder = Keyboard.addListener('keyboardDidHide', () => {
@@ -41,20 +46,34 @@ const ScrollFormulario = forwardRef(function ScrollFormulario(
       mostrar.remove();
       esconder.remove();
     };
-  }, []);
+  }, [horizontal]);
 
-  // Teclado aberto: acompanha a troca de campo (ex.: tecla "próximo") e rola até o novo campo.
+  // Teclado aberto: acompanha a troca de campo (ex.: tecla "próximo") e rola só se o novo campo ficar escondido.
   useEffect(() => {
-    if (!alturaTeclado) return undefined;
+    if (horizontal || !alturaTeclado) return undefined;
     const timer = setInterval(() => {
       const atual = TextInputNativo.State?.currentlyFocusedInput?.();
       if (atual && atual !== campoAnterior.current) {
         campoAnterior.current = atual;
-        rolarParaCampoFocado();
+        rolarSeEscondido();
       }
     }, 250);
     return () => clearInterval(timer);
-  }, [alturaTeclado]);
+  }, [alturaTeclado, horizontal]);
+
+  // Barras horizontais (abas) não são formulário: sem espaço extra nem rolagem automática.
+  if (horizontal) {
+    return (
+      <ScrollView
+        ref={ref}
+        horizontal
+        keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+        contentContainerStyle={contentContainerStyle}
+        onScroll={onScroll}
+        {...props}
+      />
+    );
+  }
 
   // Espaço extra no fim para o último campo conseguir subir acima do teclado.
   const base = StyleSheet.flatten(contentContainerStyle) || {};
@@ -67,6 +86,11 @@ const ScrollFormulario = forwardRef(function ScrollFormulario(
       ref={ref}
       keyboardShouldPersistTaps={keyboardShouldPersistTaps}
       contentContainerStyle={estiloConteudo}
+      scrollEventThrottle={16}
+      onScroll={(evento) => {
+        offsetAtual.current = evento.nativeEvent.contentOffset.y;
+        onScroll?.(evento);
+      }}
       {...props}
     />
   );

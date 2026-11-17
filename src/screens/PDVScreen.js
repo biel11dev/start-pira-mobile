@@ -606,7 +606,14 @@ export default function PDVScreen({ navigation }) {
   const verificarIntegracaoMp = async () => {
     try {
       const { data } = await api.get('/api/point/diagnostico');
-      const linhas = data.problemas?.length
+      if (!data || typeof data !== 'object' || !Array.isArray(data.problemas)) {
+        Alert.alert(
+          'Integração Mercado Pago',
+          'A API em uso não respondeu ao diagnóstico. Faça o deploy da versão mais recente da API e tente novamente.'
+        );
+        return;
+      }
+      const linhas = data.problemas.length
         ? data.problemas.map((p) => `• ${p}`)
         : ['Tudo certo com a integração.'];
       if (data.nomesParecidos?.length) {
