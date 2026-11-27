@@ -92,6 +92,7 @@ export default function FiadoScreen({ navigation }) {
     try {
       await api.post('/api/clients', {
         name: nomeCliente,
+        totalDebt: 0,
       });
 
       Alert.alert('Sucesso', 'Cliente cadastrado!');
