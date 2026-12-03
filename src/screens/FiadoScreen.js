@@ -18,10 +18,14 @@ import {
   IconButton,
   ActivityIndicator,
 } from 'react-native-paper';
-import { Picker } from '@react-native-picker/picker';
 import api from '../services/api';
 import ScrollView from '../components/ScrollFormulario';
+import SelectPesquisavel from '../components/SelectPesquisavel';
 import { formatarValor } from '../utils/format';
+
+// Produto fictício para lançar um valor pendente sem selecionar produtos (contas antigas).
+const VALOR_PENDENTE = '__valor_pendente__';
+const NOME_VALOR_PENDENTE = 'Valor pendente (conta antiga)';
 
 export default function FiadoScreen({ navigation }) {
   const [clientes, setClientes] = useState([]);
@@ -40,6 +44,7 @@ export default function FiadoScreen({ navigation }) {
   // Form fields - Nova Compra
   const [produtoSelecionado, setProdutoSelecionado] = useState('');
   const [quantidade, setQuantidade] = useState('');
+  const [valorPendente, setValorPendente] = useState('');
   const [dataCompra, setDataCompra] = useState(new Date().toISOString().split('T')[0]);
 
   // Form fields - Novo Pagamento
@@ -129,16 +134,27 @@ export default function FiadoScreen({ navigation }) {
   };
 
   const adicionarCompra = async () => {
-    if (!produtoSelecionado || !quantidade) {
-      Alert.alert('Atenção', 'Selecione um produto e digite a quantidade');
+    const legado = produtoSelecionado === VALOR_PENDENTE;
+    if (!produtoSelecionado || (legado ? !valorPendente : !quantidade)) {
+      Alert.alert(
+        'Atenção',
+        legado ? 'Digite o valor pendente' : 'Selecione um produto e digite a quantidade'
+      );
+      return;
+    }
+    const valorLegado = parseFloat(String(valorPendente).replace(',', '.'));
+    if (legado && !(valorLegado > 0)) {
+      Alert.alert('Atenção', 'Digite um valor válido');
       return;
     }
 
     setLoading(true);
     try {
-      const produto = produtos.find(p => p.id === parseInt(produtoSelecionado));
-      const qtd = parseInt(quantidade);
-      const total = produto.value * qtd;
+      const produto = legado
+        ? { name: NOME_VALOR_PENDENTE }
+        : produtos.find(p => p.id === parseInt(produtoSelecionado));
+      const qtd = legado ? 1 : parseInt(quantidade);
+      const total = legado ? valorLegado : produto.value * qtd;
 
       await api.post('/api/purchases', {
         product: produto.name,
@@ -155,6 +171,7 @@ export default function FiadoScreen({ navigation }) {
       Alert.alert('Sucesso', 'Compra adicionada!');
       setProdutoSelecionado('');
       setQuantidade('');
+      setValorPendente('');
       carregarDetalhesCliente(clienteSelecionado.id);
     } catch (error) {
       Alert.alert('Erro', 'Erro ao adicionar compra');
@@ -260,6 +277,16 @@ export default function FiadoScreen({ navigation }) {
   const clientesFiltrados = clientes.filter(
     (c) => c.name?.toLowerCase().includes(busca.toLowerCase())
   );
+
+  const opcoesProdutos = [
+    { value: VALOR_PENDENTE, label: NOME_VALOR_PENDENTE },
+    ...[...produtos]
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR', { sensitivity: 'base' }))
+      .map((p) => ({
+        value: p.id.toString(),
+        label: `${p.name} - R$ ${formatarValor(p.value)}`,
+      })),
+  ];
 
   const formatarData = (data) => {
     if (!data) return '';
@@ -395,32 +422,36 @@ export default function FiadoScreen({ navigation }) {
                 <Card.Content>
                   <View style={styles.pickerContainer}>
                     <Text style={styles.pickerLabel}>Selecione um produto</Text>
-                    <Picker
-                      selectedValue={produtoSelecionado}
-                      onValueChange={setProdutoSelecionado}
-                      style={styles.picker}
-                      dropdownIconColor="#fff"
-                    >
-                      <Picker.Item label="Selecione um produto" value="" />
-                      {produtos.map((produto) => (
-                        <Picker.Item
-                          key={produto.id}
-                          label={`${produto.name} - R$ ${formatarValor(produto.value)}`}
-                          value={produto.id.toString()}
-                        />
-                      ))}
-                    </Picker>
+                    <SelectPesquisavel
+                      titulo="Selecione um produto"
+                      placeholder="Selecione um produto"
+                      value={produtoSelecionado}
+                      options={opcoesProdutos}
+                      onChange={setProdutoSelecionado}
+                    />
                   </View>
 
-                  <TextInput
-                    label="Quantidade"
-                    value={quantidade}
-                    onChangeText={setQuantidade}
-                    mode="outlined"
-                    keyboardType="numeric"
-                    style={styles.input}
-                    theme={{ colors: { background: '#1a1a1a' } }}
-                  />
+                  {produtoSelecionado === VALOR_PENDENTE ? (
+                    <TextInput
+                      label="Valor pendente (R$)"
+                      value={valorPendente}
+                      onChangeText={setValorPendente}
+                      mode="outlined"
+                      keyboardType="decimal-pad"
+                      style={styles.input}
+                      theme={{ colors: { background: '#1a1a1a' } }}
+                    />
+                  ) : (
+                    <TextInput
+                      label="Quantidade"
+                      value={quantidade}
+                      onChangeText={setQuantidade}
+                      mode="outlined"
+                      keyboardType="numeric"
+                      style={styles.input}
+                      theme={{ colors: { background: '#1a1a1a' } }}
+                    />
+                  )}
 
                   <TextInput
                     label="Data"

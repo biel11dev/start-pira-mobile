@@ -29,6 +29,7 @@ import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 import ListaPorCategoria from '../components/ListaPorCategoria';
 import SelectPesquisavel from '../components/SelectPesquisavel';
+import { ListasComponentesModal, ImportarListaModal } from '../components/ListasComponentes';
 
 // Campo com rótulo fixo acima (evita rótulos longos cortados/sobrepostos nos formulários de componente).
 function CampoComRotulo({ label, style, ...props }) {
@@ -126,6 +127,9 @@ export default function EstoqueScreen({ navigation }) {
   const [gruposAbertos, setGruposAbertos] = useState({}); // id do grupo -> expandido
   const [novoCompAberto, setNovoCompAberto] = useState(false);
 
+  // Listas salvas de componentes
+  const [listasVisible, setListasVisible] = useState(false);
+  const [importGrupoId, setImportGrupoId] = useState(null);
   // Combo (variação de venda: conjunto de produtos vendidos juntos)
   const [comboVisible, setComboVisible] = useState(false);
   const [comboItem, setComboItem] = useState(null);
@@ -848,6 +852,17 @@ export default function EstoqueScreen({ navigation }) {
           theme={{ colors: { text: '#fff' } }}
         />
 
+        {isAdmin && (
+          <Button
+            mode="contained-tonal"
+            icon="playlist-plus"
+            onPress={() => setListasVisible(true)}
+            style={styles.listasButton}
+          >
+            Listas de componentes
+          </Button>
+        )}
+
         <ScrollView style={styles.lista}>
           {loading && estoque.length === 0 ? (
             <ActivityIndicator style={{ marginTop: 24 }} color="#2196F3" />
@@ -1542,6 +1557,15 @@ export default function EstoqueScreen({ navigation }) {
                     >
                       {opcaoGrupoId === grupo.id ? 'Cancelar nova opção' : 'Adicionar opção'}
                     </Button>
+                    <Button
+                      compact
+                      mode="text"
+                      icon="playlist-check"
+                      textColor="#FF9800"
+                      onPress={() => setImportGrupoId(grupo.id)}
+                    >
+                      Importar lista salva
+                    </Button>
                     {opcaoGrupoId === grupo.id && (
                       <View style={styles.formOpcao}>
                         {!opcaoItemSel ? (
@@ -1918,6 +1942,18 @@ export default function EstoqueScreen({ navigation }) {
           </ScrollView>
         </Modal>
       </Portal>
+
+      <ListasComponentesModal
+        visible={listasVisible}
+        onDismiss={() => setListasVisible(false)}
+        estoque={estoque}
+      />
+      <ImportarListaModal
+        visible={importGrupoId != null}
+        onDismiss={() => setImportGrupoId(null)}
+        composicaoId={importGrupoId}
+        onImportado={() => carregarComposicoes(compItem.id)}
+      />
     </View>
   );
 }
@@ -1939,6 +1975,10 @@ const styles = StyleSheet.create({
   searchBar: {
     margin: 16,
     backgroundColor: '#1a1a1a',
+  },
+  listasButton: {
+    marginHorizontal: 16,
+    marginBottom: 12,
   },
   lista: {
     flex: 1,

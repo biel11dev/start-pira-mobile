@@ -229,7 +229,9 @@ export default function PDVScreen({ navigation }) {
   const [loadingGastosBar, setLoadingGastosBar] = useState(false);
   const [gastosBarFiltroDataInicio, setGastosBarFiltroDataInicio] = useState('');
   const [gastosBarFiltroDataFim, setGastosBarFiltroDataFim] = useState('');
-  const [gastosBarFiltroTipo, setGastosBarFiltroTipo] = useState('todos'); // todos | PRODUTO | VALE | DESCONTO
+  const [gastosBarFiltroTipo, setGastosBarFiltroTipo] = useState('todos'); // todos | PRODUTO | VALE | DESCONTO | PREMIO
+  const [gastosBarPremios, setGastosBarPremios] = useState([]); // prêmios por semana (sem vínculo com funcionário)
+  const [comprovantes, setComprovantes] = useState(null); // { premio, loading, imagem1, imagem2 }
   // Origem histórico (visão dentro do Caixa)
   const [origemHistoricoNome, setOrigemHistoricoNome] = useState(null);
   const [origemHistoricoMovs, setOrigemHistoricoMovs] = useState([]);
@@ -889,7 +891,8 @@ export default function PDVScreen({ navigation }) {
       setFecharCaixaVisible(false);
       setCaixaObsFechar('');
       await carregarCaixaAtual();
-      Alert.alert('Sucesso', 'Caixa fechado e migrado para o registro mensal!');
+      await carregarOrigemSaldos();
+      Alert.alert('Sucesso', 'Caixa fechado e migrado para o registro mensal! BAG, MÁQUINA e CAIXA foram zerados.');
     } catch (error) {
       Alert.alert('Erro', error.response?.data?.error || 'Erro ao fechar caixa');
     } finally {
@@ -900,12 +903,15 @@ export default function PDVScreen({ navigation }) {
   const carregarGastosBar = async () => {
     setLoadingGastosBar(true);
     try {
-      const [semanas, resumo] = await Promise.all([
+      const [semanas, resumo, premios] = await Promise.all([
         api.get('/api/pdv-gastos-bar'),
         api.get('/api/pdv-gastos-bar/resumo'),
+        // Falha nos prêmios não deve esconder os gastos dos funcionários
+        api.get('/api/pdv-premio/semanas').catch(() => ({ data: [] })),
       ]);
       setGastosBarSemanas(semanas.data || []);
       setGastosBarResumo(resumo.data || []);
+      setGastosBarPremios(premios.data || []);
     } catch (error) {
       console.log('Erro ao buscar gastos bar');
     } finally {
@@ -959,6 +965,84 @@ export default function PDVScreen({ navigation }) {
       })
       .filter((func) => func.itens.length > 0);
   }, [gastosBarResumo, gastosBarFiltroDataInicio, gastosBarFiltroDataFim, gastosBarFiltroTipo]);
+
+  const gastosBarPremiosFiltrados = useMemo(
+    () =>
+      gastosBarPremios
+        .map((semana) => {
+          const premios = (semana.premios || []).filter((p) => gastosBarDentroDoPeriodo(p.createdAt));
+          return { ...semana, premios, total: premios.reduce((s, p) => s + (p.valor || 0), 0) };
+        })
+        .filter((semana) => semana.premios.length > 0),
+    [gastosBarPremios, gastosBarFiltroDataInicio, gastosBarFiltroDataFim]
+  );
+
+  const abrirComprovantesPremio = async (premio) => {
+    setComprovantes({ premio, loading: true });
+    try {
+      const res = await api.get(`/api/pdv-premio/${premio.id}/comprovantes`);
+      setComprovantes({ premio, loading: false, imagem1: res.data?.imagem1, imagem2: res.data?.imagem2 });
+    } catch (error) {
+      setComprovantes(null);
+      Alert.alert('Erro', error.response?.data?.error || 'Não foi possível carregar os comprovantes');
+    }
+  };
+
+  const renderLinhaPremio = (p) => (
+    <View key={p.id} style={styles.caixaTransacaoRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.caixaTransacaoDesc}>
+          {(p.origens || []).length > 0
+            ? p.origens.map((o) => `${o.nome} R$ ${formatarValor(o.valor)}`).join(' · ')
+            : 'Prêmio de máquina'}
+        </Text>
+        <Text style={styles.caixaTransacaoTime}>
+          {new Date(p.createdAt).toLocaleString('pt-BR', {
+            day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+          })}
+          {p.observacao ? `  · ${p.observacao}` : ''}
+        </Text>
+      </View>
+      <IconButton icon="image-multiple-outline" size={20} iconColor="#2196F3" onPress={() => abrirComprovantesPremio(p)} />
+      <Text style={[styles.caixaTransacaoValor, { color: '#ff6b6b' }]}>R$ {formatarValor(p.valor || 0)}</Text>
+    </View>
+  );
+
+  // Prêmios são independentes: nunca aparecem dentro dos totais de um funcionário.
+  const renderPremiosGastosBar = () => {
+    if (gastosBarPremiosFiltrados.length === 0) {
+      return <Text style={styles.subModuloVazio}>Nenhum prêmio registrado.</Text>;
+    }
+    if (gastosBarView === 'funcionarios') {
+      const todos = gastosBarPremiosFiltrados.flatMap((s) => s.premios);
+      const total = gastosBarPremiosFiltrados.reduce((s, semana) => s + semana.total, 0);
+      return (
+        <Card style={styles.caixaCard}>
+          <Card.Content>
+            <View style={styles.caixaStatusRow}>
+              <Text style={styles.gastosBarFuncNome}>🎰 Prêmios de máquina</Text>
+              <Text style={styles.caixaHistItem}>Total: R$ {formatarValor(total)}</Text>
+            </View>
+            <Text style={styles.gastosBarNota}>Sem vínculo com funcionário. {todos.length} prêmio(s).</Text>
+            {todos.map(renderLinhaPremio)}
+          </Card.Content>
+        </Card>
+      );
+    }
+    return gastosBarPremiosFiltrados.map((semana) => (
+      <Card key={semana.semana} style={styles.caixaCard}>
+        <Card.Content>
+          <View style={styles.caixaStatusRow}>
+            <Text style={styles.gastosBarSemanaTitulo}>
+              📅 Semana de {new Date(semana.semana + 'T00:00:00').toLocaleDateString('pt-BR')}
+            </Text>
+            <Text style={styles.caixaHistItem}>Total: R$ {formatarValor(semana.total)}</Text>
+          </View>
+          {semana.premios.map(renderLinhaPremio)}
+        </Card.Content>
+      </Card>
+    ));
+  };
 
   const carregarOrigemHistorico = async (nome) => {
     if (origemHistoricoNome === nome) {
@@ -1075,6 +1159,12 @@ export default function PDVScreen({ navigation }) {
   // Combos usam o rótulo da variação de venda no lugar da unidade de medida.
   const rotuloUnidade = (produto) =>
     produto?.isCombo ? produto.comboNome || produto.unit : produto?.unit;
+
+  // Distingue opções do mesmo produto em unidades diferentes (ex.: Dreher 50 ML x 900 ML).
+  const rotuloOpcao = (opcao) => {
+    const unidade = opcao.estoque?.unit;
+    return unidade ? `${opcao.nome} · ${unidade}` : opcao.nome;
+  };
 
   // Verifica se um ingrediente de composição (unidade zerada) pode ser atendido
   // por conversão automática de outra unidade do mesmo produto com estoque.
@@ -3307,7 +3397,10 @@ export default function PDVScreen({ navigation }) {
                       <Button
                         mode="contained"
                         icon="door-closed"
-                        onPress={() => setFecharCaixaVisible(true)}
+                        onPress={() => {
+                          carregarOrigemSaldos();
+                          setFecharCaixaVisible(true);
+                        }}
                         style={styles.caixaBtnFechar}
                       >
                         Fechar Caixa
@@ -3490,12 +3583,26 @@ export default function PDVScreen({ navigation }) {
                   >
                     🏷️ Desconto
                   </Chip>
+                  <Chip
+                    selected={gastosBarFiltroTipo === 'PREMIO'}
+                    onPress={() => setGastosBarFiltroTipo('PREMIO')}
+                    style={styles.chip}
+                  >
+                    🎰 Prêmio
+                  </Chip>
                   <Button compact mode="text" onPress={gastosBarLimparFiltros}>
                     Limpar
                   </Button>
                 </View>
+                {gastosBarFiltroTipo === 'PREMIO' && (
+                  <Text style={styles.gastosBarNota}>
+                    Prêmios de máquina são independentes: não são atribuídos a funcionários nem descontados no Ponto.
+                  </Text>
+                )}
                 {loadingGastosBar ? (
                   <ActivityIndicator color="#2196F3" style={{ marginTop: 16 }} />
+                ) : gastosBarFiltroTipo === 'PREMIO' ? (
+                  renderPremiosGastosBar()
                 ) : gastosBarView === 'semanas' ? (
                   gastosBarSemanasFiltradas.length === 0 ? (
                     <Text style={styles.subModuloVazio}>Nenhum gasto registrado.</Text>
@@ -3962,7 +4069,7 @@ export default function PDVScreen({ navigation }) {
                                     (esgotado || bloqueada) && styles.compQtdNomeInativo,
                                   ]}
                                 >
-                                  {opcao.nome}
+                                  {rotuloOpcao(opcao)}
                                   {opcao.base ? ' • incluso' : ''}
                                   {opcao.valorExtra > 0
                                     ? ` (+R$ ${formatarValor(opcao.valorExtra)})`
@@ -4003,7 +4110,7 @@ export default function PDVScreen({ navigation }) {
                             style={styles.compOpcaoChip}
                             showSelectedCheck
                           >
-                            {opcao.nome}
+                            {rotuloOpcao(opcao)}
                             {opcao.base ? ' • incluso' : ''}
                             {opcao.exclusivo ? ` (ocupa ${consumo})` : ''}
                             {opcao.valorExtra > 0
@@ -4052,6 +4159,40 @@ export default function PDVScreen({ navigation }) {
               </View>
             </ScrollView>
           )}
+        </Modal>
+
+        {/* Modal Comprovantes do Prêmio */}
+        <Modal
+          visible={!!comprovantes}
+          onDismiss={() => setComprovantes(null)}
+          contentContainerStyle={styles.modalContent}
+        >
+          <ScrollView>
+            <Text style={styles.modalTitle}>
+              Comprovantes — R$ {formatarValor(comprovantes?.premio?.valor || 0)}
+            </Text>
+            {comprovantes?.loading ? (
+              <ActivityIndicator color="#2196F3" style={{ marginVertical: 24 }} />
+            ) : (
+              <>
+                <Text style={styles.secaoLabel}>Ganho no caça-níquel</Text>
+                {comprovantes?.imagem1 ? (
+                  <Image source={{ uri: comprovantes.imagem1 }} style={styles.premioPreview} resizeMode="contain" />
+                ) : (
+                  <Text style={styles.subModuloVazio}>Sem imagem.</Text>
+                )}
+                <Text style={styles.secaoLabel}>Baixa do valor no jogo</Text>
+                {comprovantes?.imagem2 ? (
+                  <Image source={{ uri: comprovantes.imagem2 }} style={styles.premioPreview} resizeMode="contain" />
+                ) : (
+                  <Text style={styles.subModuloVazio}>Sem imagem.</Text>
+                )}
+              </>
+            )}
+            <Button mode="outlined" onPress={() => setComprovantes(null)} style={{ marginTop: 8 }}>
+              Fechar
+            </Button>
+          </ScrollView>
         </Modal>
 
         {/* Modal Pix */}
@@ -4192,6 +4333,20 @@ export default function PDVScreen({ navigation }) {
           <Text style={styles.caixaFechadoInfo}>
             Saldo atual: R$ {formatarValor(caixaAtual?.saldoAtual || 0)}
           </Text>
+          <Text style={styles.gastosBarNota}>
+            Ao fechar, todas as origens são zeradas:
+          </Text>
+          <View style={styles.saldosRow}>
+            {['BAG', 'MÁQUINA', 'CAIXA'].map((nome) => {
+              const og = origemSaldos.find((o) => o.nome === nome);
+              return (
+                <View key={nome} style={styles.saldoChip}>
+                  <Text style={styles.saldoNome}>{nome}</Text>
+                  <Text style={styles.saldoValor}>R$ {formatarValor(og?.saldo ?? og?.valor ?? 0)}</Text>
+                </View>
+              );
+            })}
+          </View>
           <TextInput
             label="Observação de fechamento (opcional)"
             mode="outlined"
