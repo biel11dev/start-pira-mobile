@@ -107,10 +107,12 @@ export default function PDVScreen({ navigation }) {
   const [checkoutVisible, setCheckoutVisible] = useState(false);
   const checkoutScrollRef = useRef(null);
   const saqueSecaoYRef = useRef(0);
+  const saquePendenteRef = useRef(null); // saque aguardando aprovação do Pix/máquina: { valor, obs, forma }
   const [formaSelecionada, setFormaSelecionada] = useState(null);
   const [valorRecebido, setValorRecebido] = useState('');
   const [senhaVale, setSenhaVale] = useState('');
   const [clienteFiadoId, setClienteFiadoId] = useState(null);
+  const [comandaAbertaCliente, setComandaAbertaCliente] = useState(null); // { numero, total } do cliente escolhido
   const [clienteBusca, setClienteBusca] = useState('');
   const [descontoTipo, setDescontoTipo] = useState('VALOR'); // VALOR | PERCENTUAL
   const [descontoValor, setDescontoValor] = useState('');
@@ -1516,6 +1518,29 @@ export default function PDVScreen({ navigation }) {
     return 'outros';
   };
 
+  // Cliente com comanda aberta: a venda pendente entra nela (a API faz a inclusão e valida o limite)
+  useEffect(() => {
+    if (!checkoutVisible || !clienteFiadoId) {
+      setComandaAbertaCliente(null);
+      return;
+    }
+    let ativo = true;
+    api
+      .get('/api/pdv-comandas-pendentes')
+      .then((res) => {
+        const cliente = (res.data || []).find((c) => c.id === clienteFiadoId);
+        if (ativo) {
+          setComandaAbertaCliente(
+            cliente ? { numero: cliente.comandas?.[0]?.id, total: cliente.totalComandas || 0 } : null
+          );
+        }
+      })
+      .catch(() => ativo && setComandaAbertaCliente(null));
+    return () => {
+      ativo = false;
+    };
+  }, [clienteFiadoId, checkoutVisible]);
+
   const abrirCheckout = () => {
     if (carrinho.length === 0) {
       Alert.alert('Atenção', 'Adicione produtos ao carrinho');
@@ -1711,6 +1736,22 @@ export default function PDVScreen({ navigation }) {
   const finalizarPagamentoAprovado = async (label, orderId) => {
     setLoading(true);
     try {
+      const saque = saquePendenteRef.current;
+      if (saque) {
+        saquePendenteRef.current = null;
+        setPointVisible(false);
+        setPixVisible(false);
+        try {
+          await registrarSaque(saque);
+          Alert.alert('Sucesso', 'Pagamento aprovado e saque registrado!');
+        } catch (error) {
+          Alert.alert(
+            'Atenção',
+            `Pagamento aprovado, mas o saque não foi registrado: ${error.response?.data?.error || 'erro de conexão'}. Registre-o manualmente.`
+          );
+        }
+        return;
+      }
       if (comandaEmPagamento) {
         await fecharComanda(label);
       } else {
@@ -1760,7 +1801,9 @@ export default function PDVScreen({ navigation }) {
       const res = await api.post('/api/point/orders', {
         amount,
         paymentType: forma.pointType || null, // "credit_card" | "debit_card" | null
-        description: `Venda PDV - ${carrinho.length} item(ns)`,
+        description: saquePendenteRef.current
+          ? `Saque PDV - R$ ${saquePendenteRef.current.valor.toFixed(2)}`
+          : `Venda PDV - ${carrinho.length} item(ns)`,
         operator: user?.name || 'Operador',
       });
       pointOrderIdRef.current = res.data.id;
@@ -1770,6 +1813,7 @@ export default function PDVScreen({ navigation }) {
       setPointVisible(true);
       iniciarPollingPoint(res.data.id, label);
     } catch (error) {
+      saquePendenteRef.current = null;
       const msg =
         error.response?.data?.error || 'Não foi possível iniciar o pagamento na máquina';
       Alert.alert('Erro', msg);
@@ -1790,6 +1834,7 @@ export default function PDVScreen({ navigation }) {
           await finalizarPagamentoAprovado(label, orderId);
         } else if (['canceled', 'failed', 'expired', 'rejected'].includes(status)) {
           clearInterval(pointPollRef.current);
+          saquePendenteRef.current = null;
           Alert.alert('Máquina', 'Pagamento não concluído: ' + status);
           setPointVisible(false);
         }
@@ -1801,6 +1846,7 @@ export default function PDVScreen({ navigation }) {
 
   const cancelarPoint = async () => {
     if (pointPollRef.current) clearInterval(pointPollRef.current);
+    saquePendenteRef.current = null;
     const orderId = pointOrderIdRef.current;
     if (orderId) {
       try {
@@ -1816,6 +1862,24 @@ export default function PDVScreen({ navigation }) {
   // ---- Saque (troco via máquina) ----
   const saqueTaxaValor = (parseFloat(saqueValor) || 0) * (taxaSaque / 100);
   const saqueCobrarMaquina = (parseFloat(saqueValor) || 0) + saqueTaxaValor;
+  // O saque é entregue em dinheiro, então "Dinheiro" não é uma forma de pagamento válida aqui.
+  const formasSaque = formasPagamento.filter((f) => f.valor !== 'dinheiro');
+
+  const registrarSaque = async ({ valor, obs, forma }) => {
+    await api.post('/api/pdv-saque', {
+      valor,
+      observacao: obs || null,
+      formaPagamento: forma?.valor,
+      formaPagamentoNome: forma?.nome,
+    });
+    setSaqueValor('');
+    setSaqueObs('');
+  };
+
+  const caixaEstaAberto = async () => {
+    const res = await api.get('/api/pdv-caixa-controle/atual');
+    return res.data?.status === 'ABERTO';
+  };
 
   const confirmarSaque = async () => {
     const valor = parseFloat(saqueValor);
@@ -1823,19 +1887,28 @@ export default function PDVScreen({ navigation }) {
       Alert.alert('Atenção', 'Informe um valor de saque válido');
       return;
     }
-    const forma =
-      formasPagamento.find((f) => f.id === saqueFormaId) || formasPagamento[0] || {};
+    const forma = formasSaque.find((f) => f.id === saqueFormaId);
+    if (!forma) {
+      Alert.alert('Atenção', 'Selecione a forma de pagamento');
+      return;
+    }
+    const tipo = tipoForma(forma);
     setSavingSaque(true);
     try {
-      await api.post('/api/pdv-saque', {
-        valor,
-        observacao: saqueObs || null,
-        formaPagamento: forma?.valor || 'dinheiro',
-        formaPagamentoNome: forma?.nome || 'Dinheiro',
-      });
+      if (tipo === 'pix' || tipo === 'point') {
+        // Evita cobrar o cliente e depois não conseguir registrar a saída no caixa
+        if (!(await caixaEstaAberto())) {
+          Alert.alert('Atenção', 'Nenhum caixa aberto. Abra o caixa antes de realizar um saque.');
+          return;
+        }
+        saquePendenteRef.current = { valor, obs: saqueObs, forma };
+        const cobrar = Number(saqueCobrarMaquina.toFixed(2));
+        if (tipo === 'pix') await iniciarPix(cobrar, forma.nome);
+        else await iniciarPagamentoPoint(forma, cobrar, forma.nome);
+        return;
+      }
+      await registrarSaque({ valor, obs: saqueObs, forma });
       Alert.alert('Sucesso', 'Saque registrado!');
-      setSaqueValor('');
-      setSaqueObs('');
     } catch (error) {
       const msg = error.response?.data?.error || 'Erro ao registrar saque';
       Alert.alert('Erro', msg);
@@ -1850,7 +1923,9 @@ export default function PDVScreen({ navigation }) {
     try {
       const res = await api.post('/api/point/pix', {
         amount,
-        description: `Venda PDV - ${carrinho.length} item(ns)`,
+        description: saquePendenteRef.current
+          ? `Saque PDV - R$ ${saquePendenteRef.current.valor.toFixed(2)}`
+          : `Venda PDV - ${carrinho.length} item(ns)`,
         operator: user?.name || 'Operador',
       });
       pixOrderIdRef.current = res.data.id;
@@ -1860,6 +1935,7 @@ export default function PDVScreen({ navigation }) {
       setPixVisible(true);
       iniciarPollingPix(res.data.id, amount, label);
     } catch (error) {
+      saquePendenteRef.current = null;
       const msg = error.response?.data?.error || 'Não foi possível gerar o Pix';
       Alert.alert('Erro', msg);
     } finally {
@@ -1879,6 +1955,7 @@ export default function PDVScreen({ navigation }) {
           await concluirVendaPix(pixId, label);
         } else if (['canceled', 'failed', 'expired'].includes(status)) {
           clearInterval(pixPollRef.current);
+          saquePendenteRef.current = null;
           Alert.alert('Pix', 'Pagamento não concluído: ' + status);
           setPixVisible(false);
         }
@@ -1894,6 +1971,7 @@ export default function PDVScreen({ navigation }) {
 
   const cancelarPix = () => {
     if (pixPollRef.current) clearInterval(pixPollRef.current);
+    saquePendenteRef.current = null;
     setPixVisible(false);
     setPixData(null);
   };
@@ -2299,7 +2377,7 @@ export default function PDVScreen({ navigation }) {
 
               <Text style={styles.secaoLabel}>Forma de pagamento</Text>
               <View style={styles.formasContainer}>
-                {formasPagamento.map((forma) => (
+                {formasSaque.map((forma) => (
                   <Chip
                     key={forma.id}
                     selected={saqueFormaId === forma.id}
@@ -3917,6 +3995,11 @@ export default function PDVScreen({ navigation }) {
                     )}
                   </RadioButton.Group>
                 </ScrollView>
+                {comandaAbertaCliente && (
+                  <Text style={[styles.gastosBarNota, { color: '#FFB74D', fontSize: 12, marginTop: 6 }]}>
+                    Comanda #{comandaAbertaCliente.numero} em aberto (R$ {formatarValor(comandaAbertaCliente.total)}). Os itens serão adicionados a ela.
+                  </Text>
+                )}
               </View>
             )}
 
