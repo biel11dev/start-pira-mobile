@@ -113,6 +113,9 @@ export default function PDVScreen({ navigation }) {
   const [senhaVale, setSenhaVale] = useState('');
   const [clienteFiadoId, setClienteFiadoId] = useState(null);
   const [comandaAbertaCliente, setComandaAbertaCliente] = useState(null); // { numero, total } do cliente escolhido
+  const [fiadoDetalhe, setFiadoDetalhe] = useState(null); // cliente com compras/pagamentos do fiado
+  const [comandasDetalhe, setComandasDetalhe] = useState(null); // { name, comandas, totalComandas }
+  const [carregandoDetalhe, setCarregandoDetalhe] = useState(null); // 'fiado' | 'comandas'
   const [clienteBusca, setClienteBusca] = useState('');
   const [descontoTipo, setDescontoTipo] = useState('VALOR'); // VALOR | PERCENTUAL
   const [descontoValor, setDescontoValor] = useState('');
@@ -175,6 +178,13 @@ export default function PDVScreen({ navigation }) {
   // Composição (produtos dose / com componentes)
   const [compModalProduct, setCompModalProduct] = useState(null);
   const [compSelections, setCompSelections] = useState({}); // { composicaoId: [opcaoId, ...] }
+  const [compDestino, setCompDestino] = useState('carrinho'); // carrinho | comanda
+
+  // Inclusão de itens direto em uma comanda aberta
+  const [comandaAdd, setComandaAdd] = useState(null); // { ...comanda, clienteNome }
+  const [comandaAddCarrinho, setComandaAddCarrinho] = useState([]);
+  const [comandaAddBusca, setComandaAddBusca] = useState('');
+  const [savingComandaAdd, setSavingComandaAdd] = useState(false);
 
   // Cadastro rápido de cliente (fiado/comanda)
   const [novoClienteNome, setNovoClienteNome] = useState('');
@@ -1217,13 +1227,19 @@ export default function PDVScreen({ navigation }) {
     return iniciais;
   };
 
-  const adicionarAoCarrinho = (produto) => {
+  // O mesmo fluxo (estoque, composição) serve ao carrinho do PDV e ao carrinho da comanda.
+  const listaDoDestino = (destino) =>
+    destino === 'comanda' ? [comandaAddCarrinho, setComandaAddCarrinho] : [carrinho, setCarrinho];
+
+  const adicionarAoCarrinho = (produto, destino = 'carrinho') => {
     // Produto com composição (dose / componentes): abre modal de seleção
     if (produto.composicoes && produto.composicoes.length > 0) {
       setCompSelections(selecoesIniciais(produto));
+      setCompDestino(destino);
       setCompModalProduct(produto);
       return;
     }
+    const [carrinho, setCarrinho] = listaDoDestino(destino);
     const key = `simple-${produto.id}`;
     const itemExistente = carrinho.find((item) => item.compostoKey === key);
     const maxAvailable = itemExistente?.maxQuantity ?? produto.quantity ?? 0;
@@ -1259,7 +1275,8 @@ export default function PDVScreen({ navigation }) {
   };
 
   // Incrementa a quantidade de um item já no carrinho (respeita compostoKey)
-  const incrementarCarrinho = (item) => {
+  const incrementarCarrinho = (item, destino = 'carrinho') => {
+    const [carrinho, setCarrinho] = listaDoDestino(destino);
     const productRef = produtos.find((p) => p.id === item.id) || item;
     const maxAvailable = productRef?.quantity ?? item.maxQuantity ?? 0;
     const novaQuantidade = (item.quantidade || 1) + 1;
@@ -1279,7 +1296,8 @@ export default function PDVScreen({ navigation }) {
     );
   };
 
-  const removerDoCarrinho = (item) => {
+  const removerDoCarrinho = (item, destino = 'carrinho') => {
+    const [carrinho, setCarrinho] = listaDoDestino(destino);
     const alvo = carrinho.find((i) => i.compostoKey === item.compostoKey);
     if (!alvo) return;
     if (alvo.quantidade > 1) {
@@ -1440,6 +1458,7 @@ export default function PDVScreen({ navigation }) {
     const composicaoLabel = labelParts.join(' | ');
     const composicaoJSON = JSON.stringify(compSelections);
     const key = `${compModalProduct.id}__${composicaoJSON}`;
+    const [carrinho, setCarrinho] = listaDoDestino(compDestino);
     const existente = carrinho.find((i) => i.compostoKey === key);
     if (existente) {
       setCarrinho(
@@ -1540,6 +1559,41 @@ export default function PDVScreen({ navigation }) {
       ativo = false;
     };
   }, [clienteFiadoId, checkoutVisible]);
+
+  // Fiado (contas antigas) e comandas abertas são dados distintos do cliente.
+  const verFiadoCliente = async () => {
+    setCarregandoDetalhe('fiado');
+    try {
+      const res = await api.get(`/api/clients/${clienteFiadoId}`);
+      setFiadoDetalhe(res.data);
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Não foi possível carregar o fiado do cliente');
+    } finally {
+      setCarregandoDetalhe(null);
+    }
+  };
+
+  const verComandasCliente = async () => {
+    setCarregandoDetalhe('comandas');
+    try {
+      const res = await api.get('/api/pdv-comandas-pendentes');
+      const cliente = (res.data || []).find((c) => c.id === clienteFiadoId);
+      setComandasDetalhe(
+        cliente || {
+          id: clienteFiadoId,
+          name: clientes.find((c) => c.id === clienteFiadoId)?.name || 'Cliente',
+          comandas: [],
+          totalComandas: 0,
+        }
+      );
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Não foi possível carregar as comandas do cliente');
+    } finally {
+      setCarregandoDetalhe(null);
+    }
+  };
+
+  const formatarDataCurta = (d) => (d ? new Date(d).toLocaleDateString('pt-BR') : '');
 
   const abrirCheckout = () => {
     if (carrinho.length === 0) {
@@ -1652,6 +1706,56 @@ export default function PDVScreen({ navigation }) {
     setDescontoValor('');
     setSaqueVendaValor('');
     setCheckoutVisible(true);
+  };
+
+  // ---- Incluir itens direto em uma comanda aberta ----
+  const abrirAddItemComanda = (comanda, clienteNome) => {
+    setComandaAdd({ ...comanda, clienteNome });
+    setComandaAddCarrinho([]);
+    setComandaAddBusca('');
+  };
+
+  const fecharAddItemComanda = () => {
+    setComandaAdd(null);
+    setComandaAddCarrinho([]);
+    setComandaAddBusca('');
+    setCompModalProduct(null);
+    setCompDestino('carrinho');
+  };
+
+  const confirmarAddItensComanda = async () => {
+    if (comandaAddCarrinho.length === 0) {
+      Alert.alert('Atenção', 'Adicione pelo menos um item');
+      return;
+    }
+    setSavingComandaAdd(true);
+    try {
+      const res = await api.post(`/api/pdv-comandas/${comandaAdd.id}/items`, {
+        items: comandaAddCarrinho.map((i) => ({
+          id: i.id,
+          // A API só guarda o nome: a escolha de componentes vai junto para aparecer na comanda.
+          name: i.composicaoLabel ? `${i.name} (${i.composicaoLabel})` : i.name,
+          price: i.value,
+          quantity: i.quantidade,
+          unit: i.unit,
+          ...(i.composicao ? { composicao: i.composicao, composicaoLabel: i.composicaoLabel } : {}),
+        })),
+      });
+      const salvoOffline = !!res?.data?.offline;
+      Alert.alert(
+        salvoOffline ? 'Salvo offline' : 'Sucesso',
+        salvoOffline
+          ? 'Sem conexão: os itens foram guardados neste aparelho e serão enviados quando houver internet.'
+          : 'Itens adicionados à comanda!'
+      );
+      fecharAddItemComanda();
+      carregarComandas();
+      carregarProdutos();
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Erro ao adicionar itens à comanda');
+    } finally {
+      setSavingComandaAdd(false);
+    }
   };
 
   const finalizarComForma = async () => {
@@ -2336,15 +2440,27 @@ export default function PDVScreen({ navigation }) {
                               .join(', ')}`
                           : ''}
                       </Text>
-                      <Button
-                        mode="contained"
-                        icon="cash"
-                        compact
-                        onPress={() => iniciarPagamentoComanda(comanda, cliente.name)}
-                        style={styles.comandaPagarBtn}
-                      >
-                        Pagar comanda
-                      </Button>
+                      <View style={styles.comandaAcoes}>
+                        <Button
+                          mode="outlined"
+                          icon="plus"
+                          compact
+                          textColor="#2196F3"
+                          onPress={() => abrirAddItemComanda(comanda, cliente.name)}
+                          style={styles.comandaAcaoBtn}
+                        >
+                          Adicionar itens
+                        </Button>
+                        <Button
+                          mode="contained"
+                          icon="cash"
+                          compact
+                          onPress={() => iniciarPagamentoComanda(comanda, cliente.name)}
+                          style={[styles.comandaPagarBtn, styles.comandaAcaoBtn]}
+                        >
+                          Pagar comanda
+                        </Button>
+                      </View>
                     </View>
                   ))}
                 </Card.Content>
@@ -3995,6 +4111,34 @@ export default function PDVScreen({ navigation }) {
                     )}
                   </RadioButton.Group>
                 </ScrollView>
+                {clienteFiadoId ? (
+                  <View style={styles.comandaAcoes}>
+                    <Button
+                      mode="outlined"
+                      icon="account-cash"
+                      compact
+                      textColor="#2196F3"
+                      onPress={verFiadoCliente}
+                      loading={carregandoDetalhe === 'fiado'}
+                      disabled={!!carregandoDetalhe}
+                      style={styles.comandaAcaoBtn}
+                    >
+                      Ver Fiado
+                    </Button>
+                    <Button
+                      mode="outlined"
+                      icon="receipt"
+                      compact
+                      textColor="#FFB74D"
+                      onPress={verComandasCliente}
+                      loading={carregandoDetalhe === 'comandas'}
+                      disabled={!!carregandoDetalhe}
+                      style={styles.comandaAcaoBtn}
+                    >
+                      Ver Comandas
+                    </Button>
+                  </View>
+                ) : null}
                 {comandaAbertaCliente && (
                   <Text style={[styles.gastosBarNota, { color: '#FFB74D', fontSize: 12, marginTop: 6 }]}>
                     Comanda #{comandaAbertaCliente.numero} em aberto (R$ {formatarValor(comandaAbertaCliente.total)}). Os itens serão adicionados a ela.
@@ -4084,6 +4228,224 @@ export default function PDVScreen({ navigation }) {
             </View>
           </ScrollView>
           </KeyboardAvoidingView>
+        </Modal>
+
+        {/* Modal: incluir itens em comanda aberta */}
+        <Modal
+          visible={!!comandaAdd}
+          onDismiss={fecharAddItemComanda}
+          contentContainerStyle={styles.modalContent}
+        >
+          {comandaAdd && (
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.modalTitle}>Adicionar itens — Comanda #{comandaAdd.id}</Text>
+              <Text style={styles.comandaInfo}>Cliente: {comandaAdd.clienteNome}</Text>
+              <TextInput
+                label="Buscar produto"
+                value={comandaAddBusca}
+                onChangeText={setComandaAddBusca}
+                mode="outlined"
+                dense
+                style={styles.searchInput}
+                left={<TextInput.Icon icon="magnify" />}
+              />
+              <ScrollView style={styles.comandaAddLista} nestedScrollEnabled>
+                {(() => {
+                  const termo = comandaAddBusca.trim().toLowerCase();
+                  const lista = produtos
+                    .filter((p) => (p.name || '').toLowerCase().includes(termo))
+                    .slice(0, 30);
+                  if (lista.length === 0) {
+                    return <Text style={styles.subModuloVazio}>Nenhum produto encontrado.</Text>;
+                  }
+                  return lista.map((p) => (
+                    <View key={p.id} style={styles.comandaAddProdutoRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.produtoNome}>{p.name}</Text>
+                        <Text style={styles.produtoUnidade}>
+                          {rotuloUnidade(p)} · estoque: {p.quantity} · R$ {formatarValor(p.value || 0)}
+                        </Text>
+                      </View>
+                      <IconButton
+                        icon="plus"
+                        mode="contained"
+                        size={18}
+                        disabled={p.quantity <= 0 && !hasConversionSibling(p)}
+                        onPress={() => adicionarAoCarrinho(p, 'comanda')}
+                      />
+                    </View>
+                  ));
+                })()}
+              </ScrollView>
+
+              {comandaAddCarrinho.length > 0 && (
+                <>
+                  <Divider style={styles.divider} />
+                  <Text style={styles.secaoLabel}>Itens a adicionar</Text>
+                  {comandaAddCarrinho.map((item) => (
+                    <View key={item.compostoKey} style={styles.carrinhoItem}>
+                      <View style={styles.carrinhoItemInfo}>
+                        <Text style={styles.carrinhoItemNome}>
+                          {item.name} ({item.unit})
+                        </Text>
+                        <Text style={styles.carrinhoItemPreco}>
+                          R$ {formatarValor(item.value * item.quantidade)}
+                        </Text>
+                      </View>
+                      {item.composicaoLabel ? (
+                        <Text style={styles.carrinhoItemComp}>{item.composicaoLabel}</Text>
+                      ) : null}
+                      <View style={styles.carrinhoItemControls}>
+                        <IconButton
+                          icon="minus"
+                          size={20}
+                          onPress={() => removerDoCarrinho(item, 'comanda')}
+                        />
+                        <Text style={styles.quantidade}>{item.quantidade}</Text>
+                        <IconButton
+                          icon="plus"
+                          size={20}
+                          onPress={() => incrementarCarrinho(item, 'comanda')}
+                        />
+                      </View>
+                    </View>
+                  ))}
+                  <View style={styles.resumoLinha}>
+                    <Text style={styles.totalModalLabel}>Total:</Text>
+                    <Text style={styles.totalModalValor}>
+                      R${' '}
+                      {formatarValor(
+                        comandaAddCarrinho.reduce((s, i) => s + i.value * i.quantidade, 0)
+                      )}
+                    </Text>
+                  </View>
+                </>
+              )}
+
+              <View style={styles.modalBotoes}>
+                <Button
+                  mode="contained"
+                  onPress={confirmarAddItensComanda}
+                  loading={savingComandaAdd}
+                  disabled={savingComandaAdd || comandaAddCarrinho.length === 0}
+                  style={styles.confirmarButton}
+                  icon="check"
+                >
+                  Confirmar
+                </Button>
+                <Button mode="outlined" onPress={fecharAddItemComanda} textColor="#fff">
+                  Cancelar
+                </Button>
+              </View>
+            </ScrollView>
+          )}
+        </Modal>
+
+        {/* Modal: Fiado do cliente (contas antigas pendentes) */}
+        <Modal
+          visible={!!fiadoDetalhe}
+          onDismiss={() => setFiadoDetalhe(null)}
+          contentContainerStyle={styles.modalContent}
+        >
+          {fiadoDetalhe && (
+            <ScrollView>
+              <Text style={styles.modalTitle}>Fiado — {fiadoDetalhe.name}</Text>
+              <View style={styles.resumoLinha}>
+                <Text style={styles.totalModalLabel}>Débito total:</Text>
+                <Text style={[styles.totalModalValor, { color: '#ff6b6b' }]}>
+                  R$ {formatarValor(fiadoDetalhe.totalDebt || 0)}
+                </Text>
+              </View>
+              <Divider style={styles.divider} />
+              <Text style={styles.secaoLabel}>Compras pendentes ({(fiadoDetalhe.Purchase || []).length})</Text>
+              {(fiadoDetalhe.Purchase || []).length === 0 ? (
+                <Text style={styles.subModuloVazio}>Nenhuma compra pendente.</Text>
+              ) : (
+                fiadoDetalhe.Purchase.map((p) => (
+                  <View key={p.id} style={styles.comandaSubCard}>
+                    <View style={styles.comandaSubTop}>
+                      <Text style={styles.comandaSubId}>{p.product} · {p.quantity}</Text>
+                      <Text style={styles.comandaSubValor}>R$ {formatarValor(p.total || 0)}</Text>
+                    </View>
+                    <Text style={styles.comandaInfo}>{formatarDataCurta(p.date)}</Text>
+                  </View>
+                ))
+              )}
+              {(fiadoDetalhe.Payment || []).length > 0 && (
+                <>
+                  <Text style={styles.secaoLabel}>Pagamentos realizados</Text>
+                  {fiadoDetalhe.Payment.map((pay) => (
+                    <View key={pay.id} style={styles.comandaSubCard}>
+                      <View style={styles.comandaSubTop}>
+                        <Text style={styles.comandaInfo}>{formatarDataCurta(pay.date)}</Text>
+                        <Text style={[styles.comandaSubValor, { color: '#4CAF50' }]}>
+                          R$ {formatarValor(pay.amount || 0)}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </>
+              )}
+              <View style={styles.modalBotoes}>
+                <Button mode="outlined" onPress={() => setFiadoDetalhe(null)} textColor="#fff">
+                  Fechar
+                </Button>
+              </View>
+            </ScrollView>
+          )}
+        </Modal>
+
+        {/* Modal: Comandas em aberto do cliente */}
+        <Modal
+          visible={!!comandasDetalhe}
+          onDismiss={() => setComandasDetalhe(null)}
+          contentContainerStyle={styles.modalContent}
+        >
+          {comandasDetalhe && (
+            <ScrollView>
+              <Text style={styles.modalTitle}>Comandas — {comandasDetalhe.name}</Text>
+              <View style={styles.resumoLinha}>
+                <Text style={styles.totalModalLabel}>Total em aberto:</Text>
+                <Text style={[styles.totalModalValor, { color: '#FFB74D' }]}>
+                  R$ {formatarValor(comandasDetalhe.totalComandas || 0)}
+                </Text>
+              </View>
+              <Divider style={styles.divider} />
+              {(comandasDetalhe.comandas || []).length === 0 ? (
+                <Text style={styles.subModuloVazio}>Nenhuma comanda em aberto.</Text>
+              ) : (
+                comandasDetalhe.comandas.map((comanda) => {
+                  const minutos = Math.max(0, Math.floor((Date.now() - new Date(comanda.createdAt)) / 60000));
+                  const horas = Math.floor(minutos / 60);
+                  return (
+                    <View key={comanda.id} style={styles.comandaSubCard}>
+                      <View style={styles.comandaSubTop}>
+                        <Text style={styles.comandaSubId}>#{comanda.id}</Text>
+                        <Text style={styles.comandaSubValor}>R$ {formatarValor(comanda.total || 0)}</Text>
+                      </View>
+                      <Text style={styles.comandaInfo}>
+                        {new Date(comanda.createdAt).toLocaleString('pt-BR', {
+                          day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+                        })}
+                        {` · aberta há ${horas}h${String(minutos % 60).padStart(2, '0')}m`}
+                        {horas >= 20 ? ' ⚠ próxima de virar fiado' : ''}
+                      </Text>
+                      {(comanda.items || []).map((item, idx) => (
+                        <Text key={item.id ?? idx} style={styles.comandaInfo}>
+                          {item.quantity}x {item.productName} — R$ {formatarValor(item.total ?? (item.unitPrice || 0) * (item.quantity || 0))}
+                        </Text>
+                      ))}
+                    </View>
+                  );
+                })
+              )}
+              <View style={styles.modalBotoes}>
+                <Button mode="outlined" onPress={() => setComandasDetalhe(null)} textColor="#fff">
+                  Fechar
+                </Button>
+              </View>
+            </ScrollView>
+          )}
         </Modal>
 
         {/* Modal de composição (produtos dose / com componentes) */}
@@ -4230,7 +4592,7 @@ export default function PDVScreen({ navigation }) {
                   style={styles.confirmarButton}
                   icon="cart-plus"
                 >
-                  Adicionar ao Carrinho
+                  {compDestino === 'comanda' ? 'Adicionar à Comanda' : 'Adicionar ao Carrinho'}
                 </Button>
                 <Button
                   mode="outlined"
@@ -5045,6 +5407,23 @@ const styles = StyleSheet.create({
   },
   comandaPagarBtn: {
     backgroundColor: '#4CAF50',
+  },
+  comandaAcoes: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  comandaAcaoBtn: {
+    flex: 1,
+  },
+  comandaAddProdutoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  comandaAddLista: {
+    maxHeight: 220,
+    marginBottom: 8,
   },
   comandaBanner: {
     color: '#4CAF50',

@@ -91,7 +91,7 @@ export default function EstoqueScreen({ navigation }) {
   // Editar item de estoque
   const [editVisible, setEditVisible] = useState(false);
   const [editItem, setEditItem] = useState(null);
-  const [editForm, setEditForm] = useState({ name: '', quantity: '', unit: '', value: '', valuecusto: '' });
+  const [editForm, setEditForm] = useState({ name: '', quantity: '', unit: '', value: '', valuecusto: '', contabiliza: true });
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Excluir item de estoque (com senha)
@@ -466,6 +466,7 @@ export default function EstoqueScreen({ navigation }) {
       unit: item.unit || '',
       value: formatarCampo(item.value),
       valuecusto: formatarCampo(item.valuecusto),
+      contabiliza: item.contabiliza !== false,
     });
     setEditVisible(true);
   };
@@ -484,7 +485,7 @@ export default function EstoqueScreen({ navigation }) {
         value: paraNumero(editForm.value) || 0,
         valuecusto: paraNumero(editForm.valuecusto) || 0,
         categoryId: editItem.categoryId ?? editItem.category?.id ?? null,
-        contabiliza: editItem.contabiliza ?? true,
+        contabiliza: editForm.contabiliza !== false,
       });
       Alert.alert('Sucesso', 'Item atualizado!');
       setEditVisible(false);
@@ -906,6 +907,9 @@ export default function EstoqueScreen({ navigation }) {
                         <View style={styles.produtoHeader}>
                           <View style={styles.produtoInfo}>
                             <Text style={styles.produtoNome}>{produto.name}</Text>
+                            {produto.contabiliza === false && (
+                              <Text style={styles.descartavelTag}>N · Descartável (não baixa estoque)</Text>
+                            )}
                             {produto.category && (
                               <Text style={styles.produtoCategoria}>
                                 {produto.category.name}
@@ -1875,6 +1879,23 @@ export default function EstoqueScreen({ navigation }) {
               style={styles.input}
               theme={{ colors: { background: '#2a2a2a' } }}
             />
+            <View style={styles.contabilizaRow}>
+              <Text style={styles.contabilizaLabel}>Contabiliza no estoque?</Text>
+              <SegmentedButtons
+                value={editForm.contabiliza ? 'S' : 'N'}
+                onValueChange={(v) => setEditForm({ ...editForm, contabiliza: v === 'S' })}
+                buttons={[
+                  { value: 'S', label: 'S' },
+                  { value: 'N', label: 'N' },
+                ]}
+                style={styles.contabilizaToggle}
+              />
+            </View>
+            <Text style={styles.contabilizaHint}>
+              {editForm.contabiliza
+                ? 'Baixa estoque automaticamente'
+                : 'Descartável — segue follow-up semanal'}
+            </Text>
             <View style={styles.modalButtons}>
               <Button
                 mode="outlined"
@@ -2073,6 +2094,29 @@ const styles = StyleSheet.create({
   },
   input: {
     marginBottom: 12,
+  },
+  contabilizaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  contabilizaLabel: {
+    color: '#fff',
+    fontSize: 14,
+    flex: 1,
+  },
+  contabilizaToggle: {
+    width: 120,
+  },
+  contabilizaHint: {
+    color: '#999',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  descartavelTag: {
+    color: '#FF9800',
+    fontSize: 12,
+    fontWeight: 'bold',
   },
   modalButtons: {
     flexDirection: 'row',
