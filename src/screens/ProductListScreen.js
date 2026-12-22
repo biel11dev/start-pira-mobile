@@ -23,6 +23,7 @@ import SelectPesquisavel from '../components/SelectPesquisavel';
 import api from '../services/api';
 import ScrollView from '../components/ScrollFormulario';
 import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
+import { contemTexto } from '../utils/normalizarEntrada';
 import ListaPorCategoria from '../components/ListaPorCategoria';
 
 // Rótulo fixo acima do campo (evita o label flutuante cortado pela borda no tema escuro).
@@ -535,7 +536,7 @@ export default function ProductListScreen({ navigation }) {
   };
 
   const produtosFiltrados = produtos.filter(    (p) =>
-      p.name?.toLowerCase().includes(busca.toLowerCase()) ||
+      contemTexto(p.name, busca) ||
       p.id?.toString().includes(busca)
   );
 

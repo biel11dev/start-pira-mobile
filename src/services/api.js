@@ -134,7 +134,9 @@ api.interceptors.response.use(
         return respostaOffline(config, { offline: true, queued: true, id: tempId }, 202);
       }
     }
-    if (error.response?.status === 401) {
+    // Senha do Vale incorreta também responde 401, mas a sessão continua válida.
+    const erroDeSenha = /senha/i.test(String(error.response?.data?.error || ''));
+    if (error.response?.status === 401 && !erroDeSenha) {
       console.warn('⚠️ [API] Token inválido, limpando dados...');
       // Token expirado ou inválido
       await AsyncStorage.removeItem('userToken');

@@ -29,6 +29,7 @@ import api from '../services/api';
 import ScrollView from '../components/ScrollFormulario';
 import { useAuth } from '../context/AuthContext';
 import { formatarValor } from '../utils/format';
+import { contemTexto } from '../utils/normalizarEntrada';
 
 // Formas de pagamento padrão (usadas se a API não retornar nenhuma)
 const FORMAS_PADRAO = [
@@ -102,6 +103,7 @@ export default function PDVScreen({ navigation }) {
 
   const [formasPagamento, setFormasPagamento] = useState(FORMAS_PADRAO);
   const [clientes, setClientes] = useState([]);
+  const [carregandoClientes, setCarregandoClientes] = useState(false);
 
   // Modal de checkout
   const [checkoutVisible, setCheckoutVisible] = useState(false);
@@ -109,6 +111,8 @@ export default function PDVScreen({ navigation }) {
   const saqueSecaoYRef = useRef(0);
   const saquePendenteRef = useRef(null); // saque aguardando aprovação do Pix/máquina: { valor, obs, forma }
   const [formaSelecionada, setFormaSelecionada] = useState(null);
+  const [dividirPagamento, setDividirPagamento] = useState(false);
+  const [pagamentosDivididos, setPagamentosDivididos] = useState([{ formaId: '', valor: '' }, { formaId: '', valor: '' }]);
   const [valorRecebido, setValorRecebido] = useState('');
   const [senhaVale, setSenhaVale] = useState('');
   const [clienteFiadoId, setClienteFiadoId] = useState(null);
@@ -126,6 +130,11 @@ export default function PDVScreen({ navigation }) {
   const [pixStatus, setPixStatus] = useState('waiting');
   const pixPollRef = useRef(null);
   const pixOrderIdRef = useRef(null);
+  const pixLabelRef = useRef(null);
+  const pixVerificarTimerRef = useRef(null);
+  const pixFinalizandoRef = useRef(false);
+  const [pixPodeVerificar, setPixPodeVerificar] = useState(false); // libera a consulta manual após o prazo
+  const [verificandoPix, setVerificandoPix] = useState(false);
 
   // Sub-módulos (abas): venda | comandas | saque
   const isAdmin = user?.permissions?.acessos === true;
@@ -146,6 +155,8 @@ export default function PDVScreen({ navigation }) {
   // Saque (troco via máquina)
   const [saqueValor, setSaqueValor] = useState('');
   const [saqueObs, setSaqueObs] = useState('');
+  const [saqueDescontoTipo, setSaqueDescontoTipo] = useState('VALOR'); // VALOR | PERCENTUAL (desconto negociado na taxa)
+  const [saqueDescontoValor, setSaqueDescontoValor] = useState('');
   const [saqueFormaId, setSaqueFormaId] = useState(null);
   const [taxaSaque, setTaxaSaque] = useState(30);
   const [savingSaque, setSavingSaque] = useState(false);
@@ -207,6 +218,7 @@ export default function PDVScreen({ navigation }) {
   const [loadingPointTerminals, setLoadingPointTerminals] = useState(false);
   const [savingPointConfig, setSavingPointConfig] = useState(false);
   const [novaFormaNome, setNovaFormaNome] = useState('');
+  const [taxaFormaEdits, setTaxaFormaEdits] = useState({}); // id da forma -> texto da taxa (%)
   const [taxaSaqueInput, setTaxaSaqueInput] = useState('');
   const [savingTaxaSaque, setSavingTaxaSaque] = useState(false);
   const [novaOrigemNome, setNovaOrigemNome] = useState('');
@@ -269,6 +281,7 @@ export default function PDVScreen({ navigation }) {
     carregarTaxaSaque();
     return () => {
       if (pixPollRef.current) clearInterval(pixPollRef.current);
+      if (pixVerificarTimerRef.current) clearTimeout(pixVerificarTimerRef.current);
       if (pointPollRef.current) clearInterval(pointPollRef.current);
     };
   }, []);
@@ -318,11 +331,15 @@ export default function PDVScreen({ navigation }) {
   };
 
   const carregarClientes = async () => {
+    setCarregandoClientes(true);
     try {
       const res = await api.get('/api/clients');
       setClientes(res.data || []);
     } catch (error) {
       console.error('Erro ao carregar clientes:', error);
+      Alert.alert('Erro', error.response?.data?.error || 'Não foi possível carregar a lista de clientes');
+    } finally {
+      setCarregandoClientes(false);
     }
   };
 
@@ -601,6 +618,32 @@ export default function PDVScreen({ navigation }) {
       carregarFormasPagamento();
     } catch (e) {
       Alert.alert('Erro', 'Erro ao atualizar integração da maquininha');
+    }
+  };
+
+  // Taxa (%) da maquininha/Pix descontada do valor da venda nesta forma
+  const salvarTaxaForma = async (f) => {
+    const texto = taxaFormaEdits[f.id];
+    if (texto === undefined) return;
+    const limpar = () => setTaxaFormaEdits(({ [f.id]: _ignorado, ...resto }) => resto);
+    const perc = numero(texto);
+    if (String(texto).trim() === '' || perc < 0 || perc > 100) {
+      Alert.alert('Atenção', 'Taxa inválida. Informe um percentual entre 0 e 100.');
+      limpar();
+      return;
+    }
+    if (perc === (f.taxaPercentual || 0)) {
+      limpar();
+      return;
+    }
+    try {
+      await api.put(`/api/pdv-formas-pagamento/${f.id}`, { taxaPercentual: perc });
+      limpar();
+      carregarFormasConfig();
+      carregarFormasPagamento();
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Erro ao salvar a taxa');
+      limpar();
     }
   };
 
@@ -1511,18 +1554,33 @@ export default function PDVScreen({ navigation }) {
   const calcularSubtotal = () =>
     carrinho.reduce((total, item) => total + item.value * item.quantidade, 0);
 
+  // Taxa do saque na venda, antes de qualquer desconto
+  const saqueFeeBruta = () => {
+    const s = parseFloat(saqueVendaValor) || 0;
+    return s > 0 ? s * (taxaSaque / 100) : 0;
+  };
+
+  // O desconto incide sobre produtos + taxa do saque (rateado proporcionalmente)
   const calcularDesconto = (subtotal) => {
     const v = parseFloat(String(descontoValor).replace(',', '.')) || 0;
     if (v <= 0) return 0;
+    const base = subtotal + saqueFeeBruta();
     if (descontoTipo === 'PERCENTUAL') {
-      return Math.min((subtotal * v) / 100, subtotal);
+      return Math.min((base * v) / 100, base);
     }
-    return Math.min(v, subtotal);
+    return Math.min(v, base);
   };
 
+  const calcularDescontoSaqueVenda = (subtotal) => {
+    const fee = saqueFeeBruta();
+    if (fee <= 0) return 0;
+    return Number(((calcularDesconto(subtotal) * fee) / (subtotal + fee)).toFixed(2));
+  };
+
+  // Total dos produtos já com a parte do desconto que cabe a eles
   const calcularTotalFinal = () => {
     const subtotal = calcularSubtotal();
-    return subtotal - calcularDesconto(subtotal);
+    return subtotal - (calcularDesconto(subtotal) - calcularDescontoSaqueVenda(subtotal));
   };
 
   // Identifica o comportamento da forma de pagamento
@@ -1536,6 +1594,27 @@ export default function PDVScreen({ navigation }) {
     if (forma.valor === 'pendente') return 'fiado';
     return 'outros';
   };
+
+  // Pagamento dividido: formas escolhidas com valor informado
+  const numero = (t) => parseFloat(String(t).replace(',', '.')) || 0;
+  const formaPorId = (id) => formasPagamento.find((f) => String(f.id) === String(id));
+  const pagamentosValidos = () =>
+    dividirPagamento
+      ? pagamentosDivididos
+          .map((p) => ({ forma: formaPorId(p.formaId), valor: numero(p.valor) }))
+          .filter((p) => p.forma && p.valor > 0)
+      : [];
+  const somaDividida = () => pagamentosDivididos.reduce((s, p) => s + numero(p.valor), 0);
+  const pagamentoUsa = (tipo) =>
+    dividirPagamento
+      ? pagamentosValidos().some((p) => tipoForma(p.forma) === tipo)
+      : tipoForma(formaSelecionada) === tipo;
+
+  // Ao escolher Fiado, a lista de clientes é carregada automaticamente (igual ao web)
+  const usaFiado = pagamentoUsa('fiado');
+  useEffect(() => {
+    if (checkoutVisible && usaFiado) carregarClientes();
+  }, [checkoutVisible, usaFiado]);
 
   // Cliente com comanda aberta: a venda pendente entra nela (a API faz a inclusão e valida o limite)
   useEffect(() => {
@@ -1602,6 +1681,8 @@ export default function PDVScreen({ navigation }) {
     }
     setComandaEmPagamento(null);
     setFormaSelecionada(null);
+    setDividirPagamento(false);
+    setPagamentosDivididos([{ formaId: '', valor: '' }, { formaId: '', valor: '' }]);
     setValorRecebido('');
     setSenhaVale('');
     setClienteFiadoId(null);
@@ -1612,10 +1693,11 @@ export default function PDVScreen({ navigation }) {
     setCheckoutVisible(true);
   };
 
-  const montarBodyVenda = ({ paymentLabel, amountReceived, change, valePassword, pendenteClientId }) => {
+  const montarBodyVenda = ({ paymentLabel, amountReceived, change, valePassword, pendenteClientId, splitPayments }) => {
     const subtotal = calcularSubtotal();
     const descontoAmount = calcularDesconto(subtotal);
-    const finalTotal = subtotal - descontoAmount;
+    const descontoSaqueV = calcularDescontoSaqueVenda(subtotal);
+    const finalTotal = subtotal - (descontoAmount - descontoSaqueV);
     const cliente = clientes.find((c) => c.id === pendenteClientId);
     const saqueV = parseFloat(saqueVendaValor) || 0;
 
@@ -1641,10 +1723,10 @@ export default function PDVScreen({ navigation }) {
         descontoAmount > 0
           ? { tipo: descontoTipo, valor: descontoAmount, cupomCodigo: null }
           : null,
-      splitPayments: null,
+      splitPayments: splitPayments || null,
       pendente: pendenteClientId ? { clientId: pendenteClientId } : null,
       vale: valePassword ? { password: valePassword } : null,
-      saque: saqueV > 0 ? { valor: saqueV, taxa: taxaSaque } : null,
+      saque: saqueV > 0 ? { valor: saqueV, taxa: taxaSaque, desconto: descontoSaqueV } : null,
       subtotal,
       finalTotal,
     };
@@ -1698,6 +1780,8 @@ export default function PDVScreen({ navigation }) {
     setCarrinho(itens);
     setComandaEmPagamento({ ...comanda, clienteNome: clienteNome || comanda.clienteNome });
     setFormaSelecionada(null);
+    setDividirPagamento(false);
+    setPagamentosDivididos([{ formaId: '', valor: '' }, { formaId: '', valor: '' }]);
     setValorRecebido('');
     setSenhaVale('');
     setClienteFiadoId(null);
@@ -1759,31 +1843,57 @@ export default function PDVScreen({ navigation }) {
   };
 
   const finalizarComForma = async () => {
-    if (!formaSelecionada) {
+    const dividido = dividirPagamento;
+    if (!dividido && !formaSelecionada) {
       Alert.alert('Atenção', 'Selecione uma forma de pagamento');
       return;
     }
 
-    const tipo = tipoForma(formaSelecionada);
-    const label = formaSelecionada.nome;
     const finalTotal = calcularTotalFinal();
     const saqueV = parseFloat(saqueVendaValor) || 0;
-    const saqueFee = saqueV > 0 ? saqueV * (taxaSaque / 100) : 0;
+    const saqueFee = Math.max(0, saqueFeeBruta() - calcularDescontoSaqueVenda(calcularSubtotal()));
     const totalCobrar = finalTotal + saqueV + saqueFee;
 
+    // Pagamento dividido: soma das formas = total dos produtos (não combina com saque)
+    let pagamentos = [];
+    if (dividido) {
+      if (saqueV > 0) {
+        Alert.alert('Atenção', 'Saque não está disponível com pagamento dividido. Remova o saque ou a divisão.');
+        return;
+      }
+      pagamentos = pagamentosValidos();
+      const incompleto = pagamentosDivididos.some((p) => numero(p.valor) > 0 && !formaPorId(p.formaId));
+      if (pagamentos.length === 0 || incompleto) {
+        Alert.alert('Atenção', 'Preencha ao menos uma forma de pagamento!');
+        return;
+      }
+      if (Math.abs(somaDividida() - finalTotal) > 0.01) {
+        Alert.alert('Atenção', 'A soma dos pagamentos deve ser igual ao total!');
+        return;
+      }
+    }
+
+    const tipo = dividido ? 'dividido' : tipoForma(formaSelecionada);
+    const label = dividido
+      ? pagamentos.map((p) => `${p.forma.nome} (R$ ${formatarValor(p.valor)})`).join(' + ')
+      : formaSelecionada.nome;
+    const valorEmDinheiro = dividido
+      ? pagamentos.filter((p) => tipoForma(p.forma) === 'dinheiro').reduce((s, p) => s + p.valor, 0)
+      : totalCobrar;
+
     // Validações específicas
-    if (tipo === 'dinheiro') {
+    if (pagamentoUsa('dinheiro')) {
       const recebido = parseFloat(valorRecebido) || 0;
-      if (recebido < totalCobrar) {
+      if (recebido < valorEmDinheiro) {
         Alert.alert('Atenção', 'Valor recebido é menor que o total');
         return;
       }
     }
-    if (tipo === 'vale' && !senhaVale) {
+    if (pagamentoUsa('vale') && !senhaVale) {
       Alert.alert('Atenção', 'Informe a senha do vale');
       return;
     }
-    if (tipo === 'fiado' && !clienteFiadoId) {
+    if (usaFiado && !clienteFiadoId) {
       Alert.alert('Atenção', 'Selecione um cliente para o fiado');
       return;
     }
@@ -1812,8 +1922,15 @@ export default function PDVScreen({ navigation }) {
           paymentLabel: label,
           amountReceived: tipo === 'dinheiro' ? recebido : totalCobrar,
           change: tipo === 'dinheiro' ? recebido - totalCobrar : 0,
-          valePassword: tipo === 'vale' ? senhaVale : null,
-          pendenteClientId: tipo === 'fiado' ? clienteFiadoId : null,
+          valePassword: pagamentoUsa('vale') ? senhaVale : null,
+          pendenteClientId: usaFiado ? clienteFiadoId : null,
+          // O servidor identifica vale/fiado/dinheiro pelo valor interno da forma
+          splitPayments: dividido
+            ? pagamentos.map((p) => {
+                const t = tipoForma(p.forma);
+                return { forma: t === 'fiado' ? 'pendente' : t === 'vale' ? 'vale' : t === 'dinheiro' ? 'dinheiro' : p.forma.valor, valor: p.valor };
+              })
+            : null,
         });
         const resp = await enviarVenda(body);
         salvoOffline = !!resp?.offline;
@@ -1885,6 +2002,8 @@ export default function PDVScreen({ navigation }) {
     const eraComanda = !!comandaEmPagamento;
     setCarrinho([]);
     setCheckoutVisible(false);
+    setDividirPagamento(false);
+    setPagamentosDivididos([{ formaId: '', valor: '' }, { formaId: '', valor: '' }]);
     setValorRecebido('');
     setSenhaVale('');
     setClienteFiadoId(null);
@@ -1965,19 +2084,28 @@ export default function PDVScreen({ navigation }) {
 
   // ---- Saque (troco via máquina) ----
   const saqueTaxaValor = (parseFloat(saqueValor) || 0) * (taxaSaque / 100);
-  const saqueCobrarMaquina = (parseFloat(saqueValor) || 0) + saqueTaxaValor;
+  // Desconto negociado: abate só a taxa, nunca o valor entregue ao cliente
+  const saqueDescontoNum = (() => {
+    const v = numero(saqueDescontoValor);
+    if (!(v > 0)) return 0;
+    const d = saqueDescontoTipo === 'PERCENTUAL' ? (saqueTaxaValor * v) / 100 : v;
+    return Number(Math.min(d, saqueTaxaValor).toFixed(2));
+  })();
+  const saqueCobrarMaquina = (parseFloat(saqueValor) || 0) + saqueTaxaValor - saqueDescontoNum;
   // O saque é entregue em dinheiro, então "Dinheiro" não é uma forma de pagamento válida aqui.
   const formasSaque = formasPagamento.filter((f) => f.valor !== 'dinheiro');
 
-  const registrarSaque = async ({ valor, obs, forma }) => {
+  const registrarSaque = async ({ valor, obs, forma, desconto }) => {
     await api.post('/api/pdv-saque', {
       valor,
       observacao: obs || null,
       formaPagamento: forma?.valor,
       formaPagamentoNome: forma?.nome,
+      desconto: desconto || 0,
     });
     setSaqueValor('');
     setSaqueObs('');
+    setSaqueDescontoValor('');
   };
 
   const caixaEstaAberto = async () => {
@@ -2005,13 +2133,13 @@ export default function PDVScreen({ navigation }) {
           Alert.alert('Atenção', 'Nenhum caixa aberto. Abra o caixa antes de realizar um saque.');
           return;
         }
-        saquePendenteRef.current = { valor, obs: saqueObs, forma };
+        saquePendenteRef.current = { valor, obs: saqueObs, forma, desconto: saqueDescontoNum };
         const cobrar = Number(saqueCobrarMaquina.toFixed(2));
         if (tipo === 'pix') await iniciarPix(cobrar, forma.nome);
         else await iniciarPagamentoPoint(forma, cobrar, forma.nome);
         return;
       }
-      await registrarSaque({ valor, obs: saqueObs, forma });
+      await registrarSaque({ valor, obs: saqueObs, forma, desconto: saqueDescontoNum });
       Alert.alert('Sucesso', 'Saque registrado!');
     } catch (error) {
       const msg = error.response?.data?.error || 'Erro ao registrar saque';
@@ -2033,11 +2161,14 @@ export default function PDVScreen({ navigation }) {
         operator: user?.name || 'Operador',
       });
       pixOrderIdRef.current = res.data.id;
+      pixLabelRef.current = label;
+      pixFinalizandoRef.current = false;
       setPixData(res.data);
       setPixStatus(res.data.status || 'waiting');
       setCheckoutVisible(false);
       setPixVisible(true);
       iniciarPollingPix(res.data.id, amount, label);
+      iniciarTimerVerificacaoPix();
     } catch (error) {
       saquePendenteRef.current = null;
       const msg = error.response?.data?.error || 'Não foi possível gerar o Pix';
@@ -2047,26 +2178,71 @@ export default function PDVScreen({ navigation }) {
     }
   };
 
-  const iniciarPollingPix = (pixId, amount, label) => {
+  const PIX_VERIFICACAO_MANUAL_MS = 45000;
+
+  const pararMonitoramentoPix = () => {
     if (pixPollRef.current) clearInterval(pixPollRef.current);
-    pixPollRef.current = setInterval(async () => {
-      try {
-        const res = await api.get(`/api/point/pix/${pixId}`);
-        const status = res.data.status;
-        setPixStatus(status);
-        if (status === 'processed') {
-          clearInterval(pixPollRef.current);
+    if (pixVerificarTimerRef.current) clearTimeout(pixVerificarTimerRef.current);
+    pixPollRef.current = null;
+    pixVerificarTimerRef.current = null;
+    setPixPodeVerificar(false);
+  };
+
+  // Após 45s sem confirmação, libera o botão de consulta manual ao Mercado Pago
+  const iniciarTimerVerificacaoPix = () => {
+    if (pixVerificarTimerRef.current) clearTimeout(pixVerificarTimerRef.current);
+    setPixPodeVerificar(false);
+    pixVerificarTimerRef.current = setTimeout(() => setPixPodeVerificar(true), PIX_VERIFICACAO_MANUAL_MS);
+  };
+
+  // Consulta o status do Pix (polling automático ou verificação manual)
+  const consultarPix = async (pixId, label, manual = false) => {
+    try {
+      const res = await api.get(`/api/point/pix/${pixId}`);
+      const status = res.data.status;
+      setPixStatus(status);
+      if (status === 'processed') {
+        if (pixFinalizandoRef.current) return;
+        pixFinalizandoRef.current = true;
+        pararMonitoramentoPix();
+        try {
           await concluirVendaPix(pixId, label);
-        } else if (['canceled', 'failed', 'expired'].includes(status)) {
-          clearInterval(pixPollRef.current);
-          saquePendenteRef.current = null;
-          Alert.alert('Pix', 'Pagamento não concluído: ' + status);
-          setPixVisible(false);
+        } finally {
+          pixFinalizandoRef.current = false;
         }
-      } catch (error) {
+      } else if (['canceled', 'failed', 'expired'].includes(status)) {
+        pararMonitoramentoPix();
+        saquePendenteRef.current = null;
+        Alert.alert('Pix', 'Pagamento não concluído: ' + status);
+        setPixVisible(false);
+      } else if (manual) {
+        Alert.alert(
+          'Pix',
+          'O pagamento ainda não foi identificado. Confirme com o cliente se o Pix foi concluído e consulte novamente em instantes.'
+        );
+      }
+    } catch (error) {
+      if (manual) {
+        Alert.alert('Erro', error.response?.data?.error || 'Não foi possível consultar o Pix agora.');
+      } else {
         console.error('Erro ao consultar Pix:', error);
       }
-    }, 3000);
+    }
+  };
+
+  const iniciarPollingPix = (pixId, amount, label) => {
+    if (pixPollRef.current) clearInterval(pixPollRef.current);
+    pixPollRef.current = setInterval(() => consultarPix(pixId, label), 3000);
+  };
+
+  const verificarPixManual = async () => {
+    if (!pixOrderIdRef.current || verificandoPix) return;
+    setVerificandoPix(true);
+    try {
+      await consultarPix(pixOrderIdRef.current, pixLabelRef.current, true);
+    } finally {
+      setVerificandoPix(false);
+    }
   };
 
   const concluirVendaPix = async (pixId, label) => {
@@ -2074,10 +2250,22 @@ export default function PDVScreen({ navigation }) {
   };
 
   const cancelarPix = () => {
-    if (pixPollRef.current) clearInterval(pixPollRef.current);
+    pararMonitoramentoPix();
     saquePendenteRef.current = null;
     setPixVisible(false);
     setPixData(null);
+  };
+
+  // Sair não cancela a cobrança nem finaliza a venda: exige confirmação
+  const confirmarSaidaPix = () => {
+    Alert.alert(
+      'Sair do pagamento Pix?',
+      'O Pix já foi gerado. Se sair agora, a venda NÃO será finalizada nem cancelada e um pagamento feito depois não será registrado automaticamente.',
+      [
+        { text: 'Continuar aguardando', style: 'cancel' },
+        { text: 'Sair mesmo assim', style: 'destructive', onPress: cancelarPix },
+      ]
+    );
   };
 
   // Mantém a seção de saque no topo do modal para não ficar atrás do teclado
@@ -2091,15 +2279,22 @@ export default function PDVScreen({ navigation }) {
   };
 
   const produtosFiltrados = produtos.filter((p) =>
-    (p.name || '').toLowerCase().includes(busca.toLowerCase())
+    contemTexto(p.name, busca)
   );
 
   const subtotal = calcularSubtotal();
   const desconto = calcularDesconto(subtotal);
-  const totalFinal = subtotal - desconto;
+  const descontoSaqueVenda = calcularDescontoSaqueVenda(subtotal);
+  const descontoProdutos = desconto - descontoSaqueVenda;
+  const totalFinal = subtotal - descontoProdutos;
   const tipoSel = tipoForma(formaSelecionada);
   const saqueVendaNum = parseFloat(saqueVendaValor) || 0;
-  const valorCobrado = totalFinal + saqueVendaNum * (1 + taxaSaque / 100);
+  const saqueVendaFee = Math.max(0, saqueFeeBruta() - descontoSaqueVenda);
+  const valorCobrado = totalFinal + saqueVendaNum + saqueVendaFee;
+  const somaPagamentos = somaDividida();
+  const valorEmDinheiro = dividirPagamento
+    ? pagamentosValidos().filter((p) => tipoForma(p.forma) === 'dinheiro').reduce((s, p) => s + p.valor, 0)
+    : valorCobrado;
 
   return (
     <View style={styles.container}>
@@ -2259,6 +2454,9 @@ export default function PDVScreen({ navigation }) {
                         <View style={styles.produtoInfo}>
                           <View style={styles.produtoTexto}>
                             <Text style={styles.produtoNome}>{produto.name}</Text>
+                            {produto.quantity <= 0 && hasConversionSibling(produto) && (
+                              <Text style={styles.badgeConversao}>↩ Sob conversão</Text>
+                            )}
                             <Text style={styles.produtoUnidade}>
                               {rotuloUnidade(produto)} · estoque: {produto.quantity}
                             </Text>
@@ -2288,6 +2486,9 @@ export default function PDVScreen({ navigation }) {
                       <View style={styles.produtoInfo}>
                         <View style={styles.produtoTexto}>
                           <Text style={styles.produtoNome}>{selecionado.name}</Text>
+                          {selecionado.quantity <= 0 && hasConversionSibling(selecionado) && (
+                            <Text style={styles.badgeConversao}>↩ Sob conversão</Text>
+                          )}
                           <Text style={styles.produtoUnidade}>
                             {rotuloUnidade(selecionado)} · estoque: {selecionado.quantity}
                           </Text>
@@ -2487,9 +2688,37 @@ export default function PDVScreen({ navigation }) {
               <Text style={styles.saqueInfo}>Taxa: {taxaSaque}%</Text>
               {parseFloat(saqueValor) > 0 && (
                 <Text style={styles.saqueInfo}>
-                  Cobrar na máquina: R$ {formatarValor(saqueCobrarMaquina)} (taxa R$ {formatarValor(saqueTaxaValor)})
+                  Cobrar na máquina: R$ {formatarValor(saqueCobrarMaquina)} (taxa R$ {formatarValor(saqueTaxaValor)}
+                  {saqueDescontoNum > 0 ? `, desconto R$ ${formatarValor(saqueDescontoNum)}` : ''})
                 </Text>
               )}
+
+              <Text style={styles.secaoLabel}>Desconto na taxa (opcional)</Text>
+              <View style={styles.descontoRow}>
+                <Chip
+                  selected={saqueDescontoTipo === 'VALOR'}
+                  onPress={() => { setSaqueDescontoTipo('VALOR'); setSaqueDescontoValor(''); }}
+                  style={styles.chip}
+                >
+                  R$
+                </Chip>
+                <Chip
+                  selected={saqueDescontoTipo === 'PERCENTUAL'}
+                  onPress={() => { setSaqueDescontoTipo('PERCENTUAL'); setSaqueDescontoValor(''); }}
+                  style={styles.chip}
+                >
+                  %
+                </Chip>
+                <TextInput
+                  mode="outlined"
+                  dense
+                  keyboardType="numeric"
+                  value={saqueDescontoValor}
+                  onChangeText={setSaqueDescontoValor}
+                  placeholder="0"
+                  style={styles.descontoInput}
+                />
+              </View>
 
               <Text style={styles.secaoLabel}>Forma de pagamento</Text>
               <View style={styles.formasContainer}>
@@ -3187,6 +3416,18 @@ export default function PDVScreen({ navigation }) {
                           onPress={() => toggleFormaConfig(f.id, f.ativo)}
                         />
                         <IconButton icon="delete" iconColor="#ff6b6b" onPress={() => excluirFormaConfig(f.id)} />
+                      </View>
+                      <View style={styles.formaPointRow}>
+                        <Text style={styles.formaPointLabel}>Taxa da forma (%):</Text>
+                        <TextInput
+                          mode="outlined"
+                          dense
+                          keyboardType="numeric"
+                          value={taxaFormaEdits[f.id] ?? String(f.taxaPercentual ?? 0)}
+                          onChangeText={(v) => setTaxaFormaEdits({ ...taxaFormaEdits, [f.id]: v })}
+                          onEndEditing={() => salvarTaxaForma(f)}
+                          style={styles.pointParcelasInput}
+                        />
                       </View>
                       <View style={styles.formaPointRow}>
                         <Checkbox.Android
@@ -3985,10 +4226,10 @@ export default function PDVScreen({ navigation }) {
               />
             </View>
 
-            {desconto > 0 && (
+            {descontoProdutos > 0 && (
               <View style={styles.resumoLinha}>
                 <Text style={styles.resumoTexto}>Desconto:</Text>
-                <Text style={styles.resumoTexto}>- R$ {formatarValor(desconto)}</Text>
+                <Text style={styles.resumoTexto}>- R$ {formatarValor(descontoProdutos)}</Text>
               </View>
             )}
             <View style={styles.resumoLinha}>
@@ -4006,6 +4247,7 @@ export default function PDVScreen({ navigation }) {
                   key={forma.id}
                   selected={formaSelecionada?.id === forma.id}
                   onPress={() => setFormaSelecionada(forma)}
+                  disabled={dividirPagamento}
                   style={styles.formaChip}
                   showSelectedCheck
                 >
@@ -4014,8 +4256,81 @@ export default function PDVScreen({ navigation }) {
               ))}
             </View>
 
+            {/* Pagamento dividido (mais de uma forma na mesma venda) */}
+            <View style={styles.formaPointRow}>
+              <Checkbox.Android
+                status={dividirPagamento ? 'checked' : 'unchecked'}
+                color="#2196F3"
+                onPress={() => {
+                  const ligar = !dividirPagamento;
+                  setDividirPagamento(ligar);
+                  setPagamentosDivididos([{ formaId: ligar && formaSelecionada ? String(formaSelecionada.id) : '', valor: '' }, { formaId: '', valor: '' }]);
+                }}
+              />
+              <Text style={styles.formaPointLabel}>Dividir pagamento (mais de uma forma)</Text>
+            </View>
+            {dividirPagamento && (
+              <View style={styles.campoEspecifico}>
+                {pagamentosDivididos.map((p, i) => (
+                  <View key={i} style={styles.origemRow}>
+                    <View style={styles.origemPickerWrap}>
+                      <Picker
+                        selectedValue={p.formaId}
+                        onValueChange={(v) =>
+                          setPagamentosDivididos(pagamentosDivididos.map((x, idx) => (idx === i ? { ...x, formaId: v } : x)))
+                        }
+                        dropdownIconColor="#fff"
+                        style={styles.origemPicker}
+                      >
+                        <Picker.Item label="Forma..." value="" color="#999" />
+                        {formasPagamento
+                          .filter((f) => !comandaEmPagamento || f.valor !== 'pendente')
+                          .map((f) => (
+                            <Picker.Item key={f.id} label={f.nome} value={String(f.id)} />
+                          ))}
+                      </Picker>
+                    </View>
+                    <TextInput
+                      mode="outlined"
+                      dense
+                      keyboardType="numeric"
+                      placeholder="0,00"
+                      value={p.valor}
+                      onChangeText={(v) =>
+                        setPagamentosDivididos(pagamentosDivididos.map((x, idx) => (idx === i ? { ...x, valor: v } : x)))
+                      }
+                      style={styles.origemValorInput}
+                    />
+                    {pagamentosDivididos.length > 2 && (
+                      <IconButton
+                        icon="close"
+                        size={18}
+                        iconColor="#ff6b6b"
+                        onPress={() => setPagamentosDivididos(pagamentosDivididos.filter((_, idx) => idx !== i))}
+                      />
+                    )}
+                  </View>
+                ))}
+                <Button
+                  mode="text"
+                  icon="plus"
+                  compact
+                  textColor="#2196F3"
+                  onPress={() => setPagamentosDivididos([...pagamentosDivididos, { formaId: '', valor: '' }])}
+                >
+                  Adicionar forma
+                </Button>
+                <Text style={[styles.saqueInfo, Math.abs(somaPagamentos - totalFinal) < 0.01 ? styles.somaOk : styles.somaErro]}>
+                  Soma: R$ {formatarValor(somaPagamentos)} / Total: R$ {formatarValor(totalFinal)}
+                </Text>
+                <Text style={styles.avisoVale}>
+                  Pix e maquininha, quando divididos, só são registrados: cobre o valor manualmente.
+                </Text>
+              </View>
+            )}
+
             {/* Campos específicos */}
-            {tipoSel === 'dinheiro' && (
+            {pagamentoUsa('dinheiro') && (
               <View style={styles.campoEspecifico}>
                 <TextInput
                   label="Valor recebido"
@@ -4026,13 +4341,13 @@ export default function PDVScreen({ navigation }) {
                 />
                 {parseFloat(valorRecebido) > 0 && (
                   <Text style={styles.trocoTexto}>
-                    Troco: R$ {formatarValor(Math.max((parseFloat(valorRecebido) || 0) - valorCobrado, 0))}
+                    Troco: R$ {formatarValor(Math.max((parseFloat(valorRecebido) || 0) - valorEmDinheiro, 0))}
                   </Text>
                 )}
               </View>
             )}
 
-            {tipoSel === 'vale' && (
+            {pagamentoUsa('vale') && (
               <View style={styles.campoEspecifico}>
                 <TextInput
                   label="Senha do vale"
@@ -4047,14 +4362,17 @@ export default function PDVScreen({ navigation }) {
               </View>
             )}
 
-            {tipoSel === 'fiado' && (
+            {usaFiado && (
               <View style={styles.campoEspecifico}>
                 <Button
                   mode="outlined"
+                  icon="refresh"
                   onPress={carregarClientes}
+                  loading={carregandoClientes}
+                  disabled={carregandoClientes}
                   style={{ marginBottom: 8 }}
                 >
-                  Carregar clientes
+                  Atualizar lista de clientes
                 </Button>
                 <View style={styles.novoClienteRow}>
                   <TextInput
@@ -4091,11 +4409,7 @@ export default function PDVScreen({ navigation }) {
                     value={clienteFiadoId ? String(clienteFiadoId) : ''}
                   >
                     {clientes
-                      .filter((c) =>
-                        (c.name || '')
-                          .toLowerCase()
-                          .includes(clienteBusca.toLowerCase())
-                      )
+                      .filter((c) => contemTexto(c.name, clienteBusca))
                       .map((c) => (
                       <RadioButton.Item
                         key={c.id}
@@ -4104,9 +4418,10 @@ export default function PDVScreen({ navigation }) {
                         labelStyle={{ color: '#fff' }}
                       />
                     ))}
-                    {clientes.filter((c) =>
-                      (c.name || '').toLowerCase().includes(clienteBusca.toLowerCase())
-                    ).length === 0 && (
+                    {carregandoClientes && clientes.length === 0 && (
+                      <ActivityIndicator size="small" color="#2196F3" style={{ margin: 12 }} />
+                    )}
+                    {!carregandoClientes && clientes.filter((c) => contemTexto(c.name, clienteBusca)).length === 0 && (
                       <Text style={styles.subModuloVazio}>Nenhum cliente encontrado.</Text>
                     )}
                   </RadioButton.Group>
@@ -4138,6 +4453,11 @@ export default function PDVScreen({ navigation }) {
                       Ver Comandas
                     </Button>
                   </View>
+                ) : null}
+                {clienteFiadoId && clientes.find((c) => c.id === clienteFiadoId) ? (
+                  <Text style={[styles.gastosBarNota, { fontSize: 12, marginTop: 6 }]}>
+                    Cliente: {clientes.find((c) => c.id === clienteFiadoId).name} — Débito atual: R$ {formatarValor(clientes.find((c) => c.id === clienteFiadoId).totalDebt || 0)}
+                  </Text>
                 ) : null}
                 {comandaAbertaCliente && (
                   <Text style={[styles.gastosBarNota, { color: '#FFB74D', fontSize: 12, marginTop: 6 }]}>
@@ -4183,23 +4503,26 @@ export default function PDVScreen({ navigation }) {
                         Taxa ({taxaSaque}%):
                       </Text>
                       <Text style={styles.resumoTexto}>
-                        + R$ {formatarValor((parseFloat(saqueVendaValor) || 0) * (taxaSaque / 100))}
+                        + R$ {formatarValor(saqueFeeBruta())}
                       </Text>
                     </View>
+                    {descontoSaqueVenda > 0 && (
+                      <View style={styles.resumoLinha}>
+                        <Text style={styles.resumoTexto}>Desconto na taxa:</Text>
+                        <Text style={styles.resumoTexto}>- R$ {formatarValor(descontoSaqueVenda)}</Text>
+                      </View>
+                    )}
                     <View style={styles.resumoLinha}>
                       <Text style={styles.totalModalLabel}>Total Saque:</Text>
                       <Text style={styles.totalModalLabel}>
-                        R$ {formatarValor((parseFloat(saqueVendaValor) || 0) * (1 + taxaSaque / 100))}
+                        R$ {formatarValor(saqueVendaNum + saqueVendaFee)}
                       </Text>
                     </View>
                     <Divider style={styles.saqueVendaDivider} />
                     <View style={styles.resumoLinha}>
                       <Text style={styles.totalModalLabel}>Total à cobrar:</Text>
                       <Text style={styles.totalModalValor}>
-                        R$ {formatarValor(
-                          totalFinal +
-                            (parseFloat(saqueVendaValor) || 0) * (1 + taxaSaque / 100)
-                        )}
+                        R$ {formatarValor(valorCobrado)}
                       </Text>
                     </View>
                   </View>
@@ -4251,9 +4574,9 @@ export default function PDVScreen({ navigation }) {
               />
               <ScrollView style={styles.comandaAddLista} nestedScrollEnabled>
                 {(() => {
-                  const termo = comandaAddBusca.trim().toLowerCase();
+                  const termo = comandaAddBusca;
                   const lista = produtos
-                    .filter((p) => (p.name || '').toLowerCase().includes(termo))
+                    .filter((p) => contemTexto(p.name, termo))
                     .slice(0, 30);
                   if (lista.length === 0) {
                     return <Text style={styles.subModuloVazio}>Nenhum produto encontrado.</Text>;
@@ -4643,7 +4966,7 @@ export default function PDVScreen({ navigation }) {
         {/* Modal Pix */}
         <Modal
           visible={pixVisible}
-          onDismiss={cancelarPix}
+          onDismiss={confirmarSaidaPix}
           contentContainerStyle={styles.modalContent}
         >
           <Text style={styles.modalTitle}>Pagamento Pix</Text>
@@ -4670,8 +4993,20 @@ export default function PDVScreen({ navigation }) {
               Aguardando pagamento... ({pixStatus})
             </Text>
           </View>
-          <Button mode="outlined" onPress={cancelarPix} textColor="#fff" style={{ marginTop: 12 }}>
-            Cancelar
+          {pixPodeVerificar && (
+            <Button
+              mode="contained"
+              icon="refresh"
+              onPress={verificarPixManual}
+              loading={verificandoPix}
+              disabled={verificandoPix}
+              style={{ marginTop: 12 }}
+            >
+              Verificar pagamento agora
+            </Button>
+          )}
+          <Button mode="outlined" onPress={confirmarSaidaPix} textColor="#fff" style={{ marginTop: 12 }}>
+            Sair da venda
           </Button>
         </Modal>
 
@@ -4881,6 +5216,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '500',
     color: '#fff',
+  },
+  badgeConversao: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#0d6efd',
+    color: '#fff',
+    fontSize: 10,
+    fontWeight: '700',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+    overflow: 'hidden',
+    marginTop: 2,
   },
   produtoUnidade: {
     fontSize: 11,

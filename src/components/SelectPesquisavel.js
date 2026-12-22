@@ -1,13 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { View, FlatList, Pressable, StyleSheet } from 'react-native';
 import { Portal, Modal, Text, TextInput, Button, Icon } from 'react-native-paper';
-
-// Compara sem acentos e sem diferenciar maiúsculas/minúsculas.
-const normalizar = (s) =>
-  String(s ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+import { contemTexto } from '../utils/normalizarEntrada';
 
 // Select com busca embutida: abre uma lista filtrável em modal.
 export default function SelectPesquisavel({
@@ -24,8 +18,7 @@ export default function SelectPesquisavel({
   const selecionada = options.find((o) => o.value === value);
 
   const filtradas = useMemo(() => {
-    const termo = normalizar(busca.trim());
-    return termo ? options.filter((o) => normalizar(o.label).includes(termo)) : options;
+    return busca.trim() ? options.filter((o) => contemTexto(o.label, busca)) : options;
   }, [options, busca]);
 
   const fechar = () => {

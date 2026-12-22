@@ -6,6 +6,24 @@ const CHAVES_SEM_TRIM = /pass|senha|token|secret/i;
 
 export const maiusculo = (valor) => (typeof valor === 'string' ? valor.trim().toUpperCase() : valor);
 
+// Texto de busca: sem acentos, sem caracteres especiais, em maiúsculas e com espaços únicos.
+export const normalizarBusca = (valor) =>
+  String(valor ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// Todas as palavras da busca precisam aparecer no texto, em qualquer ordem.
+export const contemTexto = (texto, busca) => {
+  const termos = normalizarBusca(busca).split(' ').filter(Boolean);
+  if (termos.length === 0) return true;
+  const alvo = normalizarBusca(texto);
+  return termos.every((t) => alvo.includes(t));
+};
+
 function ehObjetoSimples(valor) {
   return valor !== null && typeof valor === 'object' && Object.getPrototypeOf(valor) === Object.prototype;
 }

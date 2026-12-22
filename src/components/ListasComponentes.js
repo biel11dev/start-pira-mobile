@@ -15,6 +15,7 @@ import {
 import api from '../services/api';
 import ScrollView from './ScrollFormulario';
 import { formatarValor } from '../utils/format';
+import { contemTexto } from '../utils/normalizarEntrada';
 
 const formatarQtd = (valor) => {
   const n = Number(valor);
@@ -162,11 +163,10 @@ export function ListasComponentesModal({ visible, onDismiss, estoque }) {
     ]);
   };
 
-  const termo = busca.trim().toLowerCase();
   const jaNaLista = new Set((form?.itens || []).map((i) => i.estoqueId));
   const resultados = form
     ? estoque
-        .filter((p) => !jaNaLista.has(p.id) && (!termo || `${p.name} ${p.unit}`.toLowerCase().includes(termo)))
+        .filter((p) => !jaNaLista.has(p.id) && contemTexto(`${p.name} ${p.unit}`, busca))
         .sort((a, b) => String(a.name).localeCompare(String(b.name)) || String(a.unit).localeCompare(String(b.unit)))
     : [];
 

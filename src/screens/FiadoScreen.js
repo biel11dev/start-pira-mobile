@@ -22,6 +22,7 @@ import api from '../services/api';
 import ScrollView from '../components/ScrollFormulario';
 import SelectPesquisavel from '../components/SelectPesquisavel';
 import { formatarValor } from '../utils/format';
+import { contemTexto } from '../utils/normalizarEntrada';
 
 // Produto fictício para lançar um valor pendente sem selecionar produtos (contas antigas).
 const VALOR_PENDENTE = '__valor_pendente__';
@@ -31,6 +32,8 @@ export default function FiadoScreen({ navigation }) {
   const [clientes, setClientes] = useState([]);
   const [produtos, setProdutos] = useState([]);
   const [modalAddCliente, setModalAddCliente] = useState(false);
+  const [clienteEditando, setClienteEditando] = useState(null);
+  const [nomeEdicao, setNomeEdicao] = useState('');
   const [modalDetalhes, setModalDetalhes] = useState(false);
   const [clienteSelecionado, setClienteSelecionado] = useState(null);
   const [compras, setCompras] = useState([]);
@@ -106,6 +109,31 @@ export default function FiadoScreen({ navigation }) {
       carregarClientes();
     } catch (error) {
       Alert.alert('Erro', 'Erro ao cadastrar cliente');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const abrirEdicaoCliente = (cliente) => {
+    setClienteEditando(cliente);
+    setNomeEdicao(cliente.name || '');
+  };
+
+  const salvarNomeCliente = async () => {
+    const nome = nomeEdicao.trim();
+    if (!nome) {
+      Alert.alert('Atenção', 'Digite o nome do cliente');
+      return;
+    }
+    setLoading(true);
+    try {
+      await api.put(`/api/clients/${clienteEditando.id}`, { name: nome });
+      Alert.alert('Sucesso', 'Nome do cliente atualizado!');
+      setClienteEditando(null);
+      setNomeEdicao('');
+      carregarClientes();
+    } catch (error) {
+      Alert.alert('Erro', error.response?.data?.error || 'Erro ao editar o nome do cliente');
     } finally {
       setLoading(false);
     }
@@ -275,7 +303,7 @@ export default function FiadoScreen({ navigation }) {
   };
 
   const clientesFiltrados = clientes.filter(
-    (c) => c.name?.toLowerCase().includes(busca.toLowerCase())
+    (c) => contemTexto(c.name, busca)
   );
 
   const opcoesProdutos = [
@@ -335,6 +363,12 @@ export default function FiadoScreen({ navigation }) {
                           Devedor: R$ {formatarValor(cliente.totalDebt || 0)}
                         </Text>
                       </View>
+                      <IconButton
+                        icon="pencil"
+                        size={22}
+                        iconColor="#2196F3"
+                        onPress={() => abrirEdicaoCliente(cliente)}
+                      />
                       <IconButton
                         icon="delete"
                         size={22}
@@ -399,6 +433,44 @@ export default function FiadoScreen({ navigation }) {
               style={styles.modalButton}
             >
               Adicionar Cliente
+            </Button>
+          </View>
+          </ScrollView>
+        </Modal>
+
+        {/* Modal Editar Cliente */}
+        <Modal
+          visible={!!clienteEditando}
+          onDismiss={() => setClienteEditando(null)}
+          contentContainerStyle={styles.modal}
+        >
+          <ScrollView>
+          <Text style={styles.modalTitle}>Editar Cliente</Text>
+          <TextInput
+            label="Nome do cliente"
+            value={nomeEdicao}
+            onChangeText={setNomeEdicao}
+            mode="outlined"
+            style={styles.input}
+            theme={{ colors: { background: '#1a1a1a' } }}
+          />
+          <View style={styles.modalButtons}>
+            <Button
+              mode="outlined"
+              onPress={() => setClienteEditando(null)}
+              style={styles.modalButton}
+              textColor="#fff"
+            >
+              Cancelar
+            </Button>
+            <Button
+              mode="contained"
+              onPress={salvarNomeCliente}
+              loading={loading}
+              disabled={loading}
+              style={styles.modalButton}
+            >
+              Salvar
             </Button>
           </View>
           </ScrollView>

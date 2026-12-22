@@ -26,6 +26,8 @@ import {
 import api from '../services/api';
 import ScrollView from '../components/ScrollFormulario';
 import { formatarValor, formatarCampo, paraNumero } from '../utils/format';
+import { contemTexto } from '../utils/normalizarEntrada';
+import FollowUpPeriodoModal, { isoParaBR } from '../components/FollowUpPeriodoModal';
 import { useAuth } from '../context/AuthContext';
 import ListaPorCategoria from '../components/ListaPorCategoria';
 import SelectPesquisavel from '../components/SelectPesquisavel';
@@ -91,7 +93,8 @@ export default function EstoqueScreen({ navigation }) {
   // Editar item de estoque
   const [editVisible, setEditVisible] = useState(false);
   const [editItem, setEditItem] = useState(null);
-  const [editForm, setEditForm] = useState({ name: '', quantity: '', unit: '', value: '', valuecusto: '', contabiliza: true });
+  const [editForm, setEditForm] = useState({ name: '', quantity: '', unit: '', value: '', valuecusto: '', contabiliza: true, followUpInicio: '', followUpFim: '' });
+  const [followUpModalVisible, setFollowUpModalVisible] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Excluir item de estoque (com senha)
@@ -467,6 +470,11 @@ export default function EstoqueScreen({ navigation }) {
       value: formatarCampo(item.value),
       valuecusto: formatarCampo(item.valuecusto),
       contabiliza: item.contabiliza !== false,
+      // Período já agendado: o fim é o início + recorrência
+      followUpInicio: item.followUpInicio ? String(item.followUpInicio).slice(0, 10) : '',
+      followUpFim: item.followUpInicio && item.followUpIntervaloDias
+        ? new Date(Date.parse(String(item.followUpInicio).slice(0, 10)) + item.followUpIntervaloDias * 86400000).toISOString().slice(0, 10)
+        : '',
     });
     setEditVisible(true);
   };
@@ -474,6 +482,11 @@ export default function EstoqueScreen({ navigation }) {
   const salvarEdicao = async () => {
     if (!editItem || !editForm.name.trim()) {
       Alert.alert('Atenção', 'Informe o nome do item.');
+      return;
+    }
+    if (editForm.contabiliza === false && editItem.contabiliza !== false && !editForm.followUpInicio) {
+      Alert.alert('Atenção', 'Defina o período do follow-up para itens que não contabilizam estoque.');
+      setFollowUpModalVisible(true);
       return;
     }
     setSavingEdit(true);
@@ -486,6 +499,9 @@ export default function EstoqueScreen({ navigation }) {
         valuecusto: paraNumero(editForm.valuecusto) || 0,
         categoryId: editItem.categoryId ?? editItem.category?.id ?? null,
         contabiliza: editForm.contabiliza !== false,
+        ...(editForm.contabiliza === false && editForm.followUpInicio
+          ? { followUpInicio: editForm.followUpInicio, followUpFim: editForm.followUpFim }
+          : {}),
       });
       Alert.alert('Sucesso', 'Item atualizado!');
       setEditVisible(false);
@@ -817,21 +833,20 @@ export default function EstoqueScreen({ navigation }) {
 
   const estoqueFiltrado = estoque.filter(
     (p) =>
-      p.name?.toLowerCase().includes(busca.toLowerCase()) ||
+      contemTexto(p.name, busca) ||
       p.id?.toString().includes(busca)
   );
 
   const itensEmFalta = estoque.filter((p) => estaEmFalta(p));
 
   const catalogoFiltrado = catalogo.filter((p) =>
-    p.name?.toLowerCase().includes(entradaBusca.toLowerCase())
+    contemTexto(p.name, entradaBusca)
   );
 
   const opcoesEstoqueFiltradas = estoque
     .filter((p) => {
       if (!compItem || p.id === compItem.id) return false;
-      const termo = opcaoBusca.trim().toLowerCase();
-      return !termo || `${p.name} ${p.unit}`.toLowerCase().includes(termo);
+      return contemTexto(`${p.name} ${p.unit}`, opcaoBusca);
     })
     .sort((a, b) => String(a.name).localeCompare(String(b.name)) || String(a.unit).localeCompare(String(b.unit)));
 
@@ -1883,7 +1898,14 @@ export default function EstoqueScreen({ navigation }) {
               <Text style={styles.contabilizaLabel}>Contabiliza no estoque?</Text>
               <SegmentedButtons
                 value={editForm.contabiliza ? 'S' : 'N'}
-                onValueChange={(v) => setEditForm({ ...editForm, contabiliza: v === 'S' })}
+                onValueChange={(v) => {
+                  if (v === 'S') {
+                    setEditForm({ ...editForm, contabiliza: true, followUpInicio: '', followUpFim: '' });
+                  } else {
+                    setEditForm({ ...editForm, contabiliza: false });
+                    if (!editForm.followUpInicio) setFollowUpModalVisible(true);
+                  }
+                }}
                 buttons={[
                   { value: 'S', label: 'S' },
                   { value: 'N', label: 'N' },
@@ -1894,8 +1916,30 @@ export default function EstoqueScreen({ navigation }) {
             <Text style={styles.contabilizaHint}>
               {editForm.contabiliza
                 ? 'Baixa estoque automaticamente'
-                : 'Descartável — segue follow-up semanal'}
+                : editForm.followUpInicio
+                  ? `Descartável — follow-up a partir de ${isoParaBR(editForm.followUpInicio)}, repetindo a cada ${Math.max(1, Math.round((Date.parse(editForm.followUpFim) - Date.parse(editForm.followUpInicio)) / 86400000))} dia(s)`
+                  : 'Descartável — segue follow-up semanal'}
             </Text>
+            {!editForm.contabiliza && (
+              <Button mode="outlined" compact onPress={() => setFollowUpModalVisible(true)} textColor="#fff" style={{ marginBottom: 8 }}>
+                {editForm.followUpInicio ? 'Alterar período do follow-up' : 'Definir período do follow-up'}
+              </Button>
+            )}
+            <FollowUpPeriodoModal
+              visible={followUpModalVisible}
+              inicio={editForm.followUpInicio}
+              fim={editForm.followUpFim}
+              onConfirmar={({ inicio, fim }) => {
+                setEditForm({ ...editForm, contabiliza: false, followUpInicio: inicio, followUpFim: fim });
+                setFollowUpModalVisible(false);
+              }}
+              onCancelar={() => {
+                if (!editForm.followUpInicio && editItem?.contabiliza !== false) {
+                  setEditForm({ ...editForm, contabiliza: true });
+                }
+                setFollowUpModalVisible(false);
+              }}
+            />
             <View style={styles.modalButtons}>
               <Button
                 mode="outlined"
